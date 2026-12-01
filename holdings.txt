@@ -1,0 +1,16 @@
+# Your holdings, as percentage weights. Used by "Your portfolio vs these targets".
+# This page is public to anyone with the link, so use weights only, never dollar amounts.
+#
+# One holding per line: TICKER WEIGHT [bucket]
+# Weights don't need to add up to 100; they're scaled.
+# Common tickers are sorted into buckets for you. Add a bucket at the end to override:
+#   stocks, gold (silver counts here), bonds, crypto, cash, other
+#
+# Examples. Delete the # at the start of a line to use it:
+# VT 35
+# MAGS 3
+# GLD 10
+# GOLD-PHYSICAL 8 gold
+# SILVER-PHYSICAL 2 silver
+# IBIT 6
+# SPAXX 30

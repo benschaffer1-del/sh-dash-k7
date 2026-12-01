@@ -1,0 +1,5 @@
+# Your own calendar events. They show in "Next 14 days" once they're within two weeks.
+# Fed and Bank of Japan meetings, CPI, jobs, PCE, GDP and long Treasury auctions are added automatically.
+#
+# Format: YYYY-MM-DD | what | High or Medium | what it moves
+2026-12-18 | Quad witching: quarterly stock options and futures expiry | Medium | Volatility

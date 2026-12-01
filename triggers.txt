@@ -1,0 +1,7 @@
+# Manual crisis triggers: things no market data warns you about first.
+# Add a line to switch one on. It shows on the dashboard and sends a phone alert.
+# Delete the line to switch it off.
+#
+# Format: NAME: what happened
+# CYBER: Major clearing-house outage
+# TAIWAN: Blockade announced
