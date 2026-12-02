@@ -5,3 +5,4 @@
 # Format: NAME: what happened
 # CYBER: Major clearing-house outage
 # TAIWAN: Blockade announced
+# RESET: Treasury offers allies century bonds / gold revalued / swap lines come with conditions

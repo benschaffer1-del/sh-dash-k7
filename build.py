@@ -68,7 +68,7 @@ def fred(series_id, days=1200):
         return []
 
 
-STOOQ = {"GC=F": "xauusd", "SI=F": "xagusd", "BTC-USD": "btcusd", "JPY=X": "usdjpy"}
+STOOQ = {"GC=F": "xauusd", "SI=F": "xagusd", "BTC-USD": "btcusd", "JPY=X": "usdjpy", "EURUSD=X": "eurusd"}
 
 def prices(sym):
     """dict(price, prev, closes, series[(date, close)], high52, src) or None."""
@@ -462,7 +462,7 @@ MOCK_BASE = {
     "NFCIRISK": -0.53, "NCBEILQ027S": 8.3e7,
     "WSHOBL": 580660.0, "WSHOSHO": 6.47e6, "WLCFLL": 9284.0, "WORAL": 1.0, "SWPT": 146.0, "RPONTSYD": 8.2, "RPONTTLD": 9.5, "RPONMBSD": 1.0,
     "SOFR99": 4.58, "TASACBW027SBOG": 4827.0, "T5YIFR": 2.13, "IOER": 0.5, "INDPRO": 103.5, "RRSFS": 228000.0,
-    "PAYEMS": 160500.0, "W875RX1": 17400.0}
+    "PAYEMS": 160500.0, "W875RX1": 17400.0, "IRLTLT01ITM156N": 3.55, "IRLTLT01FRM156N": 3.45, "IRLTLT01DEM156N": 2.70}
 MOCK_STEP = {"WALCL": 7, "ICSA": 7, "CCSA": 7, "NFCI": 7, "STLFSI4": 7, "DRCCLACBS": 91, "DRTSCILM": 91,
              "A091RC1Q027SBEA": 91, "FGRECPT": 91, "GFDEGDQ188S": 91, "FYFSGDA188S": 365,
              "WFRBST01134": 91, "WFRBSB50215": 91, "DRCRELEXFACBS": 91, "DRTSCLCC": 91, "NFCICREDIT": 7,
@@ -473,7 +473,8 @@ MOCK_STEP = {"WALCL": 7, "ICSA": 7, "CCSA": 7, "NFCI": 7, "STLFSI4": 7, "DRCCLAC
 MOCK_MONTHLY = {"U6RATE", "PSAVERT", "SAHMREALTIME", "CPIAUCSL", "IRLTLT01JPM156N", "LNS14000036",
                 "CES6054150001", "USINFO", "TEMPHELPS", "JTSQUR", "CUSR0000SAF11", "CUSR0000SAH1",
                 "CUSR0000SEHF01", "CUSR0000SAS4", "AHETPI", "UMCSENT", "JTSLDR", "CSUSHPINSA", "JPNASSETS",
-                "USALOLITOAASTSAM", "NOCDFSA066MSFRBPHI", "NOCDINA066MNFRBNY", "PERMIT", "INDPRO", "RRSFS", "PAYEMS", "W875RX1"}
+                "USALOLITOAASTSAM", "NOCDFSA066MSFRBPHI", "NOCDINA066MNFRBNY", "PERMIT", "INDPRO", "RRSFS", "PAYEMS", "W875RX1",
+                "IRLTLT01ITM156N", "IRLTLT01FRM156N", "IRLTLT01DEM156N"}
 MOCK_TREND = {"CPIAUCSL": 0.0025, "CUSR0000SAF11": 0.0025, "CUSR0000SAH1": 0.003, "CUSR0000SEHF01": 0.004,
               "CUSR0000SAS4": 0.003, "AHETPI": 0.003, "CES6054150001": -0.002, "USINFO": -0.001, "TEMPHELPS": -0.004,
               "BCNSDODNS": 0.012, "CMDEBT": 0.013, "CSUSHPINSA": 0.004, "GDP": 0.012, "NCBEILQ027S": 0.02}
@@ -498,7 +499,7 @@ def mock_fred(sid, days):
 
 def mock_prices(sym):
     random.seed(sym)
-    p = {"GC=F": 3850, "SI=F": 47, "BTC-USD": 64500, "JPY=X": 152.0, "^MOVE": 104.0, "BZ=F": 93.0, "HG=F": 5.1}.get(sym, random.uniform(30, 700))
+    p = {"GC=F": 3850, "SI=F": 47, "BTC-USD": 64500, "JPY=X": 152.0, "^MOVE": 104.0, "BZ=F": 93.0, "HG=F": 5.1, "EURUSD=X": 1.12}.get(sym, random.uniform(30, 700))
     closes, x = [], 1.0
     drift = random.uniform(-0.0012, 0.0012)
     for _ in range(252):
@@ -1241,6 +1242,36 @@ def stablecoins():
     if j is not None: hlog("DefiLlama", "Stablecoin supply", bool(out), out[-1][0] if out else None, n=len(out))
     return out
 
+# ---- euro area 10-yr yields for the Euro stress dial: Stooq daily when it answers, FRED's monthly OECD averages as backup
+EU_YIELDS = {"IT": ("10ity.b", "IRLTLT01ITM156N"), "FR": ("10fry.b", "IRLTLT01FRM156N"), "DE": ("10dey.b", "IRLTLT01DEM156N")}
+
+def stooq_daily(sym):
+    rows = list(csv.DictReader(io.StringIO(http(f"https://stooq.com/q/d/l/?s={sym}&i=d", tries=2))))
+    out = []
+    for r in rows:
+        try: out.append((dt.date.fromisoformat(r["Date"]), float(r["Close"])))
+        except (KeyError, TypeError, ValueError): pass
+    return [x for x in out if x[0] >= TODAY - days(800)]
+
+def eu_spreads(S):
+    """Italy and France 10-yr yields minus Germany's, in percentage points."""
+    daily = {}
+    if not MOCK:
+        for k, (sym, _) in EU_YIELDS.items():
+            try: daily[k] = stooq_daily(sym)
+            except Exception as e:
+                print(f"Stooq {sym} failed: {e}"); daily[k] = []
+    fresh = all(len(daily.get(k) or []) > 60 and (TODAY - daily[k][-1][0]).days <= 7 for k in EU_YIELDS)
+    if fresh:
+        src, label = daily, "Stooq (daily)"
+        hlog("Stooq", "Euro 10-yr yields", True, min(daily[k][-1][0] for k in EU_YIELDS), n=len(daily["DE"]))
+    else:
+        src, label = {k: S.get(fid) or [] for k, (_, fid) in EU_YIELDS.items()}, "FRED (OECD monthly avg)"
+        hlog("Stooq", "Euro 10-yr yields", True, None,
+             note="Daily Italy, France and Germany yields didn't load, so the Euro stress spreads use FRED's monthly averages, which run a few weeks behind")
+    sp = lambda a: join(src[a], src["DE"], lambda x, y: x - y)
+    return dict(it=sp("IT"), fr=sp("FR"), src=label)
+
 # CFTC weekly futures positioning (Commitments of Traders), free Socrata API
 CFTC_MKTS = [("sp", "S&P 500 futures", "13874A", "gpe5-46if", "lev_money_positions_long", "lev_money_positions_short", "Hedge funds"),
              ("ust", "10-yr Treasury futures", "043602", "gpe5-46if", "lev_money_positions_long", "lev_money_positions_short", "Hedge funds"),
@@ -1418,6 +1449,15 @@ def _yen_crowd(c, t):
     r = pos_read((c.get("cftc") or {}).get("yen"), t)
     return 100 - r["pctl"] if r else None
 
+def _eu_sp(key):
+    return lambda c, t: at((c.get("eu") or {}).get(key) or [], t)
+
+def _eu_src(c):
+    return (c.get("eu") or {}).get("src") or "n/a"
+
+def _eur_3m(c, t):
+    return chg_pct(pser(c["P"], "EURUSD=X") or c["S"].get("DEXUSEU") or [], t, 91)
+
 DIALS = [
     ("credit", "Private credit", [
         ("CCC junk spread", lambda c, t: at(c["S"].get("BAMLH0A3HYC") or [], t), 8, 12, 20, "pct", "FRED (ICE BofA)", "The weakest borrowers crack first."),
@@ -1449,24 +1489,34 @@ DIALS = [
         ("Japan 10-yr, 6-month change", _jgb_6m, 0, 0.5, 1.0, "pts", "FRED (OECD)", ""),
         ("Japan 10-yr yield", lambda c, t: at(c["S"].get("IRLTLT01JPM156N") or [], t), 1.5, 3.25, 4.0, "pct", "FRED (OECD)", "Higher yields pull Japanese money home."),
         ("How crowded the yen short is", _yen_crowd, 50, 90, 99, "pctl", "CFTC", "Hedge funds' net yen position vs the last 3 years.")]),
+    ("euro", "Euro stress", [
+        ("France vs Germany, 10-yr", _eu_sp("fr"), 0.6, 1.5, 2.5, "sp", _eu_src, "The likeliest weak link this cycle. It peaked near 1.9 pts in late 2011."),
+        ("Italy vs Germany, 10-yr", _eu_sp("it"), 1.25, 2.5, 4.5, "sp", _eu_src, "The 2011 crisis gauge. It peaked near 5.5 pts in November 2011."),
+        ("European banks (EUFN)", lambda c, t: dd_at(c["P"], "EUFN", t), -5, -20, -40, "off", "Yahoo", ""),
+        ("French banks (BNP, SocGen, Credit Agricole)", lambda c, t: mean_of([dd_at(c["P"], s, t) for s in ("BNP.PA", "GLE.PA", "ACA.PA")]), -10, -30, -50, "off", "Yahoo",
+         "They hold a lot of French government debt, so a bond selloff hits them directly: the 2011 doom loop."),
+        ("Euro vs dollar, 3 months", _eur_3m, 0, -6, -12, "eur", "Yahoo / FRED", "A falling euro makes Europe's dollar debts harder to roll over."),
+        ("Fed swap lines in use", lambda c, t: lvl_b(c["S"], "SWPT", t), 1, 5, 50, "B", "FRED (Fed H.4.1)",
+         "Dollars the Fed lends to foreign central banks, the ECB first. A jump means Europe is short of dollars. Same reading as nozzle 6.")]),
 ]
 
 def fmt_in(v, unit):
     if not num(v): return "n/a"
     return {"pct": f"{v:.2f}%", "pct1": f"{v:.1f}%", "off": f"{v:.1f}% off high", "bp": f"{v:+.0f} bp", "bp0": f"{v:.0f} bp",
             "B": f"${v:.1f}B", "n": f"{v:.0f}", "$": f"${v:.0f}", "chg": f"{v:+.1f}%", "yen": f"{v:+.1f}%",
-            "pts": f"{v:+.2f} pts", "pctl": f"{v:.0f} of 100"}.get(unit, f"{v:.2f}")
+            "pts": f"{v:+.2f} pts", "pctl": f"{v:.0f} of 100", "sp": f"{v:.2f} pts", "eur": f"{v:+.1f}%"}.get(unit, f"{v:.2f}")
 
 def fmt_red(r, unit):
     return {"pct": f"{r:g}%", "pct1": f"{r:g}%", "off": f"{r:g}%", "bp": f"{r:g} bp", "bp0": f"{r:g} bp", "B": f"${r:g}B",
-            "n": f"{r:g}", "$": f"${r:g}", "chg": f"+{r:g}%", "yen": f"+{r:g}%", "pts": f"+{r:g} pts", "pctl": f"{r:g}"}.get(unit, f"{r:g}")
+            "n": f"{r:g}", "$": f"${r:g}", "chg": f"+{r:g}%", "yen": f"+{r:g}%", "pts": f"+{r:g} pts", "pctl": f"{r:g}",
+            "sp": f"{r:g} pts", "eur": f"{r:g}%"}.get(unit, f"{r:g}")
 
 def dial_eval(spec, ctx, t):
     rows = []
     for nm, fn, calm, red, ext, unit, src, note in spec:
         try: v = fn(ctx, t)
         except Exception: v = None
-        rows.append(dict(name=nm, v=v, s=sc_in(v, calm, red, ext), red=red, unit=unit, src=src, note=note))
+        rows.append(dict(name=nm, v=v, s=sc_in(v, calm, red, ext), red=red, unit=unit, src=src(ctx) if callable(src) else src, note=note))
     ss = [r["s"] for r in rows if num(r["s"])]
     if len(ss) < 2: return None, rows
     return 0.5 * max(ss) + 0.5 * sum(ss) / len(ss), rows
@@ -1788,6 +1838,7 @@ def portfolio(kz):
 # ---- catalyst calendar: the next 14 days of known risk events
 FOMC_DECISIONS = ["2026-12-09", "2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09", "2027-07-28", "2027-09-15", "2027-11-17"]
 BOJ_DECISIONS = ["2026-12-18", "2027-01-22", "2027-03-18", "2027-04-28", "2027-06-11", "2027-07-22", "2027-09-22", "2027-10-29", "2027-12-17"]
+ECB_DECISIONS = ["2026-12-17", "2027-02-04", "2027-03-18", "2027-04-29", "2027-06-10", "2027-07-22", "2027-09-09", "2027-10-28", "2027-12-16"]
 FRED_REL = {"Consumer Price Index": ("CPI inflation report", "High", "Fed, Treasury market"),
             "Employment Situation": ("Jobs report", "High", "Recession watch, Fed"),
             "Personal Income and Outlays": ("PCE inflation (the Fed's gauge)", "High", "Fed"),
@@ -1830,6 +1881,9 @@ def calendar(fedodds, upcoming):
     for x in BOJ_DECISIONS:
         d = dt.date.fromisoformat(x)
         if TODAY <= d <= end: ev.append((d, "Bank of Japan rate decision", "High", "Yen carry"))
+    for x in ECB_DECISIONS:
+        d = dt.date.fromisoformat(x)
+        if TODAY <= d <= end: ev.append((d, "ECB rate decision", "High", "Euro stress"))
     for d, lab, imp, touch in fred_calendar():
         if TODAY <= d <= end: ev.append((d, lab, imp, touch))
     for d, lab in upcoming or []:
@@ -1872,7 +1926,9 @@ FEED_NAMES = {"DTWEXBGS": "Broad dollar index", "DGS10": "10-yr Treasury yield",
               "IRLTLT01JPM156N": "Japan 10-yr yield", "WALCL": "Fed balance sheet", "WTREGEN": "Treasury cash account",
               "RRPONTSYD": "Reverse repo", "RPONTTLD": "Fed repo window, all collateral", "RPONMBSD": "Fed repo window, mortgage collateral", "RPONTSYD": "Fed repo window, Treasury collateral", "RIFSPPFAAD90NB": "Commercial paper rate", "DTB3": "3-month T-bill rate",
               "JPY=X": "Yen", "SPY": "S&P 500 ETF", "WSHOBL": "Fed bill holdings", "SOFR99": "SOFR 99th percentile",
-              "T5YIFR": "5y5y inflation expectations", "TASACBW027SBOG": "Bank Treasury holdings", "CPIAUCSL": "CPI"}
+              "T5YIFR": "5y5y inflation expectations", "TASACBW027SBOG": "Bank Treasury holdings", "CPIAUCSL": "CPI",
+              "IRLTLT01ITM156N": "Italy 10-yr yield", "IRLTLT01FRM156N": "France 10-yr yield", "IRLTLT01DEM156N": "Germany 10-yr yield",
+              "EUFN": "European financials ETF", "EURUSD=X": "Euro vs dollar", "SWPT": "Fed swap lines"}
 
 def health_report(S, dj):
     probs, n_ok = [], 0
@@ -2098,12 +2154,13 @@ def html_triggers(d):
     flags = tr["flags"]
     fl = "".join(f'<li class="on"><span class="rl"></span><div><b>{E(k.title())}</b><small>{E(n) or "Set in triggers.txt"}</small></div><span class="yn" style="color:var(--r)">ON</span></li>' for k, n in flags)
     known = {k for k, _ in flags}
-    for k, label in [("CYBER", "Cyber attack or major outage"), ("TAIWAN", "Taiwan blockade")]:
+    for k, label in [("CYBER", "Cyber attack or major outage"), ("TAIWAN", "Taiwan blockade"),
+                     ("RESET", "Reset headline: century bonds, gold revaluation, swap lines with conditions")]:
         if k not in known:
             fl += f'<li><span class="rl"></span><div><b>{label}</b><small>Turn on by adding a line to triggers.txt, e.g. {k}: what happened</small></div><span class="yn">Off</span></li>'
     edit = f' <a href="https://github.com/{REPO}/edit/main/triggers.txt">Edit triggers.txt</a>' if REPO else ""
     return f'''<section id="triggers"><h2>Trigger watch</h2>
-<div class="verdict s-{tr["tone"]}"><b>{tr["nred"]} of 6 firing &middot; {tr["status"]}.</b>{E(why)} {chg}</div>
+<div class="verdict s-{tr["tone"]}"><b>{tr["nred"]} of {len(tr["dials"])} firing &middot; {tr["status"]}.</b>{E(why)} {chg}</div>
 <p class="lede">How close each known crisis trigger is to firing. Each input reads 0 when calm, 70 at its red line and 100 at a crisis extreme; the needle blends the worst input with the average, so one screaming input can&#39;t hide. The dashed needle is where it sat 4 weeks ago. Converging = 3+ dials above 55. Crisis conditions = 2+ in the red. Tap a dial for its inputs.</p>
 <div class="dials">{"".join(cards)}</div>
 <h3>No market dial for these</h3><ul class="flags">{fl}</ul><p class="muted fine">Manual switches.{edit}</p></section>'''
@@ -2332,7 +2389,7 @@ def html_calendar(d):
             body += f'<li class="ev"><div>{E(lab)}{f"<small>Moves: {E(touch)}</small>" if touch else ""}</div><span class="pill s-{tone}">{E(imp)}</span></li>'
         body = f'<ul class="cal">{body}</ul>'
     edit = f' <a href="https://github.com/{REPO}/edit/main/events.txt">Add your own in events.txt</a> (earnings dates, Treasury refunding, anything else).' if REPO else ""
-    return f'''<section id="calendar"><h2>Next 14 days</h2><p class="lede">Scheduled events that can move the dials: Fed and Bank of Japan decisions, key data releases, long Treasury auctions and funding pressure dates.{edit}</p>{body}</section>'''
+    return f'''<section id="calendar"><h2>Next 14 days</h2><p class="lede">Scheduled events that can move the dials: Fed, ECB and Bank of Japan decisions, key data releases, long Treasury auctions and funding pressure dates.{edit}</p>{body}</section>'''
 
 def html_track(d):
     tk = d.get("track")
@@ -2374,7 +2431,7 @@ FRED_IDS = sorted(({g[2] for g in GAUGES} | {"IORB", "FGRECPT", "DFF", "WALCL", 
     "CUSR0000SAF11", "CUSR0000SAH1", "CUSR0000SEHF01", "CUSR0000SAS4", "AHETPI", "UMCSENT", "DRCRELEXFACBS", "BAMLH0A3HYC",
     "RIFSPPFAAD90NB", "DTB3", "IC4WSA", "JTSLDR", "IHLIDXUS", "TDSP", "WTREGEN", "RRPONTSYD", "WRESBAL", "ECBASSETSW", "DEXUSEU",
     "JPNASSETS", "THREEFYTP10", "USALOLITOAASTSAM", "NOCDFSA066MSFRBPHI", "NOCDINA066MNFRBNY", "PERMIT", "SUBLPDRCSN",
-    "STDSAUTO", "NFCIRISK"} | {w[0] for w in WHITE_COLLAR}) - {"X:CP", "X:CCCHY", "X:VIXT", "X:BREADTH", "X:EBP"})
+    "STDSAUTO", "NFCIRISK"} | {w[0] for w in WHITE_COLLAR} | {fid for _, fid in EU_YIELDS.values()}) - {"X:CP", "X:CCCHY", "X:VIXT", "X:BREADTH", "X:EBP"})
 LONG_IDS = ["BCNSDODNS", "CMDEBT", "CSUSHPINSA", "GDP", "NCBEILQ027S"]
 
 def build():
@@ -2385,7 +2442,7 @@ def build():
     S.update({i: fred(i, days=26000) for i in LONG_IDS})
     P = {sym: prices(sym) for sym in ["JPY=X", "SPY", "RSP", "^VIX", "^VIX3M", "^MOVE", "BIZD", "KRE", "GC=F", "SI=F", "BTC-USD", "GLD", "SLV", "GDX",
                                       "QQQ", "IWM", "TLT", "DBC", "HYG", "XLU", "XLE", "HG=F", "VT", "BZ=F", "OWL", "ARES", "APO", "BX",
-                                      "BKLN", "NVDA", "SMH", "ORCL", "CRWV"]}
+                                      "BKLN", "NVDA", "SMH", "ORCL", "CRWV", "EUFN", "BNP.PA", "GLE.PA", "ACA.PA", "EURUSD=X"]}
     ser = lambda sym: (P.get(sym) or {}).get("series") or []
     # derived series
     S["X:CP"] = join(S["RIFSPPFAAD90NB"], S["DTB3"], lambda a, b: (a - b) * 100)
@@ -2599,7 +2656,7 @@ def build():
 
     # ---- add-ons: trigger dials, liquidity ball, regime, sizing, positioning, calendar, track record, data health
     auctions = fd_auctions(); upcoming = fd_upcoming(); bills = fd_bills(); stable = stablecoins(); cf = cftc()
-    trig = trigger_dials(dict(S=S, P=P, auctions=auctions, cftc=cf))
+    trig = trigger_dials(dict(S=S, P=P, auctions=auctions, cftc=cf, eu=eu_spreads(S)))
     ball = balloon(S, us_liq, g_liq, bills, stable, fp)
     facility = facility_scan(S)
     def trend_of(sym, t=None):
