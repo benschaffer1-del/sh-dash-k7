@@ -167,31 +167,41 @@ DJC_SLUGS = [["jan"], ["feb"], ["mar", "march"], ["apr", "april"], ["may"], ["ju
              ["sept", "sep"], ["oct"], ["nov"], ["dec"]]
 DATE_RE = re.compile(r"^(" + "|".join(MONTHS) + r")\s+(\d{1,2})\s*,\s*(\d{4})")
 EST_RE = re.compile(r"(\w{3,9})\.?\s+U\.?S\.?\s+Layoff\s+Est\.?\s*-\s*([\d,]+)", re.I)
+DJC_NOT_CUTS = re.compile(r"(?i)\bhir(e|es|ed|ing)\b|\bto add\b|\badding\b|\bnew jobs\b")
+DJC_ABROAD = re.compile(r"(?i)\(\s*(international|global|worldwide|europe|uk|u\.k\.|england|germany|france|canada|india|china|japan|"
+                        r"australia|ireland|mexico|netherlands|sweden|switzerland|israel|korea|brazil|spain|italy|singapore|denmark|finland|poland)\s*\)")
+DJC_SITES = re.compile(r"(?i)\d\s+(?:\w+\s)?(stores?|locations?|restaurants?|branch(es)?|sites?|plants?|clinics?|offices?)\b")
+DJC_CAP = 5000   # one giant announcement (often global or spread over years) shouldn't swing the weekly read
 
 def djc_parse(page):
     t = re.sub(r"(?is)<(script|style).*?</\1>", " ", page)
     t = re.sub(r"(?i)<br\s*/?>|</(p|li|div|tr|td|h\d|ul|table)>", "\n", t)
     t = html.unescape(re.sub(r"<[^>]+>", " ", t))
-    entries, ests, day, section = [], {}, None, "layoffs"
+    entries, ests, day = [], {}, None
     for m in EST_RE.finditer(t):
         ests[m.group(1)[:3].title()] = int(m.group(2).replace(",", ""))
     for raw in t.split("\n"):
         line = re.sub(r"\s+", " ", raw).strip()
         if not line: continue
         low = line.lower()
-        if " - " not in line and len(line) < 60:
-            if "closing" in low or "closure" in low: section = "closings"
-            elif "hiring" in low: section = "hiring"
-            elif "layoff" in low: section = "layoffs"
         m = DATE_RE.match(line)
         if m:
             try: day = dt.date(int(m.group(3)), MONTHS.index(m.group(1)) + 1, int(m.group(2)))
             except ValueError: day = None
             continue
-        if day is None or section != "layoffs" or " - " not in line or " est." in low: continue
+        # No section tracking: the site's headings come and go (the hiring list is now an image), and a stray nav word
+        # used to switch off whole pages. Hiring news is dropped by keyword; closings count, since they cut jobs too.
+        if day is None or " - " not in line or " est." in low: continue
         name, rest = line.split(" - ", 1)
         if name.lower().startswith("update") or rest.strip().startswith("+") or len(name) > 90: continue
+        if DJC_NOT_CUTS.search(rest) and not re.search(r"(?i)lay\s?off|cut", rest): continue   # e.g. "AI helped avoid 9,500 hires"
+        if DJC_ABROAD.search(name): continue    # DJC tags non-US cuts; claims and DJC's own estimate are US-only
         jobs = None
+        if DJC_SITES.search(rest) and not re.search(r"(?i)job|employee|worker|staff|layoff|position", rest):
+            entries.append((day, name.strip(), None)); continue      # "12 stores" is a count of locations, not jobs
+        jm = re.search(r"(?i)(\d{1,3}(?:,\d{3})+|\d+)\+?\s*(?:\w+\s)?(jobs|employees|workers|positions|layoffs|staff)", rest)
+        if jm:   # "closing 2 plants, 500 jobs" -> 500
+            entries.append((day, name.strip(), int(jm.group(1).replace(",", "")))); continue
         for n in re.finditer(r"(\d{1,3}(?:,\d{3})+|\d+)(\+)?", rest):
             after = rest[n.end():n.end() + 9].lower()
             if after.lstrip().startswith(("%", "percent")): break
@@ -209,7 +219,7 @@ def djc():
             if d.weekday() < 5:
                 for k in range(random.randint(2, 8)):
                     out.append((d, f"Co{i}-{k}", random.choice([None, random.randint(20, 900)])))
-        return dict(entries=out, ests={"Oct": 13956, "Sep": 11200}, fetched=str(TODAY), ok=True)
+        return dict(entries=out, ests={"Sep": 13156, "Oct": 13956, "Nov": 12503}, fetched=str(TODAY), ok=True)
     if REPO and "/" in REPO:
         owner, repo = REPO.split("/", 1)
         try:
@@ -248,8 +258,54 @@ def djc_weeks(dj, n=13):
     for k in range(n - 1, -1, -1):
         a = this_mon - days(7 * k); b = a + days(6)
         es = [e for e in dj["entries"] if a <= e[0] <= b]
-        weeks.append(dict(start=a, jobs=sum(e[2] or 0 for e in es), count=len(es), partial=(k == 0)))
+        weeks.append(dict(start=a, jobs=sum(e[2] or 0 for e in es), jobs_c=sum(min(e[2] or 0, DJC_CAP) for e in es),
+                          count=len(es), partial=(k == 0)))
+    # weeks we probably failed to read: no entries at all, or far fewer than a typical week
+    counts = sorted(w["count"] for w in weeks if not w["partial"] and w["count"] > 0)
+    med = counts[len(counts) // 2] if counts else 0
+    for w in weeks:
+        w["gap"] = (not w["partial"]) and (w["count"] == 0 or (med > 0 and w["count"] < 0.35 * med))
     return weeks
+
+DJC_MON = [m[:3] for m in MONTHS]
+
+def est_months(ests):
+    """DailyJobCuts' own US layoff estimates for the last 3 completed months, oldest first: [(first of month, jobs)]."""
+    out = []
+    for k in range(1, 4):
+        mm, yy = TODAY.month - k, TODAY.year
+        if mm <= 0: mm += 12; yy -= 1
+        v = (ests or {}).get(DJC_MON[mm - 1])
+        if num(v) and v > 0: out.append((dt.date(yy, mm, 1), v))
+    return sorted(out)
+
+def layoff_trend(weeks, dj):
+    """Announced-layoff trend. Primary: DJC's own monthly US estimate (latest completed month vs the two before).
+    Fallback: our weekly tally, skipping weeks we failed to read and capping single announcements."""
+    res = dict(trend=None, chg=None, src=None, wchg=None, mchg=None, months=[], big=[], gaps=0, tone="grey", cur=None)
+    full = [w for w in weeks if not w["partial"]]
+    res["gaps"] = sum(1 for w in full if w.get("gap"))
+    rec = [w for w in full[-4:] if not w.get("gap")]; base = [w for w in full[-12:-4] if not w.get("gap")]
+    if len(rec) >= 2 and len(base) >= 4:
+        ra = sum(w["jobs_c"] for w in rec) / len(rec); ba = sum(w["jobs_c"] for w in base) / len(base)
+        if ba: res["wchg"] = ra / ba - 1
+        res["ra"] = ra
+    ms = est_months(dj.get("ests"))
+    res["months"] = ms
+    pm = (TODAY.replace(day=1) - days(1)).replace(day=1)   # last completed month; older months alone would be stale
+    if ms and ms[-1][0] == pm:
+        if len(ms) >= 3: res["mchg"] = ms[-1][1] / ((ms[-2][1] + ms[-3][1]) / 2) - 1
+        elif len(ms) == 2: res["mchg"] = ms[-1][1] / ms[-2][1] - 1
+    cur = (dj.get("ests") or {}).get(DJC_MON[TODAY.month - 1])
+    res["cur"] = cur if num(cur) and cur > 0 else None
+    cut = TODAY - days(28)
+    res["big"] = sorted([e for e in dj.get("entries", []) if e[0] >= cut and (e[2] or 0) >= DJC_CAP], key=lambda e: -e[2])[:3]
+    if num(res["mchg"]): chg, src = res["mchg"], "monthly"
+    elif num(res["wchg"]): chg, src = res["wchg"], "weekly"
+    else: return res
+    res.update(chg=chg, src=src, trend="Rising" if chg >= 0.20 else "Easing" if chg <= -0.15 else "Steady",
+               tone="red" if chg >= 0.20 else "yellow" if chg >= 0.10 else "green")
+    return res
 
 # White-collar fields on Indeed (postings index, Feb 1 2020 = 100), the jobs most exposed to AI.
 WHITE_COLLAR = [("IHLIDXUSTPSOFTDEVE", "Software development"), ("IHLIDXUSTPITOPHE", "IT operations & helpdesk"),
@@ -394,13 +450,13 @@ MOCK_BASE = {
     "FGRECPT": 5600.0, "FYFSGDA188S": -5.8, "GFDEGDQ188S": 121.0, "DEXJPUS": 152.0,
     "IRLTLT01JPM156N": 1.95, "WFRBST01134": 31.0, "WFRBSB50215": 2.5, "LNS14000036": 8.6,
     "CES6054150001": 2550.0, "USINFO": 2900.0, "TEMPHELPS": 2500.0, "JTSQUR": 1.9,
-    "CUSR0000SAF11": 320.0, "CUSR0000SAH1": 420.0, "CUSR0000SEHF01": 290.0, "CUSR0000SETE": 900.0,
+    "CUSR0000SAF11": 320.0, "CUSR0000SAH1": 420.0, "CUSR0000SEHF01": 290.0, "CUSR0000SAS4": 520.0, "AHETPI": 31.5,
     "UMCSENT": 54.0, "DRCRELEXFACBS": 1.6, "T10Y2Y": 0.55, "RIFSPPFAAD90NB": 4.35, "DTB3": 4.20,
     "DRTSCLCC": 4.0, "NFCICREDIT": -0.3, "NFCILEVERAGE": -0.2, "IC4WSA": 210000, "JTSLDR": 1.0,
     "IHLIDXUS": 106.0, "IHLIDXUSTPSOFTDEVE": 81.7, "TDSP": 11.3, "BCNSDODNS": 2.1e7, "CMDEBT": 1.9e4,
     "CSUSHPINSA": 330.0, "GDP": 31000.0, "IHLIDXUSTPITOPHE": 70.0, "IHLIDXUSTPMECO": 67.2, "IHLIDXUSTPMARK": 78.0,
     "IHLIDXUSTPCUSTSERV": 87.5, "IHLIDXUSTPADMIASSI": 92.2, "IHLIDXUSTPHUMARESO": 99.3, "IHLIDXUSTPACCO": 107.5,
-    "IHLIDXUSTPBAFI": 107.2, "IHLIDXUSTPLEGA": 125.3, "WTREGEN": 850000.0, "RRPONTSYD": 8.0, "WRESBAL": 3050.0,
+    "IHLIDXUSTPBAFI": 107.2, "IHLIDXUSTPLEGA": 125.3, "WTREGEN": 850000.0, "RRPONTSYD": 8.0, "WRESBAL": 3.05e6,
     "ECBASSETSW": 6.2e6, "DEXUSEU": 1.15, "JPNASSETS": 7.4e6, "THREEFYTP10": 0.95, "USALOLITOAASTSAM": 100.96,
     "NOCDFSA066MSFRBPHI": -0.4, "NOCDINA066MNFRBNY": 9.9, "PERMIT": 1295.0, "SUBLPDRCSN": 8.8, "STDSAUTO": -2.1,
     "NFCIRISK": -0.53, "NCBEILQ027S": 8.3e7,
@@ -416,10 +472,10 @@ MOCK_STEP = {"WALCL": 7, "ICSA": 7, "CCSA": 7, "NFCI": 7, "STLFSI4": 7, "DRCCLAC
              "TASACBW027SBOG": 7}
 MOCK_MONTHLY = {"U6RATE", "PSAVERT", "SAHMREALTIME", "CPIAUCSL", "IRLTLT01JPM156N", "LNS14000036",
                 "CES6054150001", "USINFO", "TEMPHELPS", "JTSQUR", "CUSR0000SAF11", "CUSR0000SAH1",
-                "CUSR0000SEHF01", "CUSR0000SETE", "UMCSENT", "JTSLDR", "CSUSHPINSA", "JPNASSETS",
+                "CUSR0000SEHF01", "CUSR0000SAS4", "AHETPI", "UMCSENT", "JTSLDR", "CSUSHPINSA", "JPNASSETS",
                 "USALOLITOAASTSAM", "NOCDFSA066MSFRBPHI", "NOCDINA066MNFRBNY", "PERMIT", "INDPRO", "RRSFS", "PAYEMS", "W875RX1"}
 MOCK_TREND = {"CPIAUCSL": 0.0025, "CUSR0000SAF11": 0.0025, "CUSR0000SAH1": 0.003, "CUSR0000SEHF01": 0.004,
-              "CUSR0000SETE": 0.005, "CES6054150001": -0.002, "USINFO": -0.001, "TEMPHELPS": -0.004,
+              "CUSR0000SAS4": 0.003, "AHETPI": 0.003, "CES6054150001": -0.002, "USINFO": -0.001, "TEMPHELPS": -0.004,
               "BCNSDODNS": 0.012, "CMDEBT": 0.013, "CSUSHPINSA": 0.004, "GDP": 0.012, "NCBEILQ027S": 0.02}
 
 def mock_fred(sid, days):
@@ -673,7 +729,7 @@ def L_fed(S, P, t):
 
 SHORT = {"dollar": "Dollar", "us10": "US 10Y", "japan": "Japan", "credit": "Credit", "funding": "Funding", "fed": "Fed"}
 LIGHTS = [
-    ("dollar", "Dollar wrecking ball", L_dollar, "Red: dollar up 5%+ in 6 months, or at a 52-week high"),
+    ("dollar", "Dollar wrecking ball", L_dollar, "Red: dollar up 5%+ in 6 months, or at (within 0.2% of) a 52-week high. Yellow: up 2.5%+ in 6 months or 2%+ in 3"),
     ("us10", "US 10-yr yield", L_us10, "Red: 5.5%+, or up 0.5 pt in a month"),
     ("japan", "Japan and the yen carry", L_japan, "Red: yen up 5%+ vs $ in a month, or Japan 10-yr up 0.5 pt in 6 months"),
     ("credit", "Credit spreads", L_credit, "Red: junk spread 5%+, or up 1 pt in a month. Yellow also if CCC spreads pass 12% or the VIX curve inverts"),
@@ -767,19 +823,29 @@ def main_street(S, P):
             f"{c:+.1f} pts in 1 yr", c < 0, series_tail("WFRBSB50215", 1500), last(S["WFRBSB50215"])[0],
             f"The top 1% hold {top:.1f}%. The clearest measure of the K." if num(top) else "The clearest measure of the K.",
             "Red: down 0.3+ pt in a year. Yellow: any decline")
-    # necessities
+    # necessities vs paychecks: the squeeze is prices for essentials outrunning ordinary workers' pay
     parts = [(nm, yoy(S, sid, TODAY)) for sid, nm in [("CUSR0000SAF11", "Groceries"), ("CUSR0000SAH1", "Shelter"),
-                                                      ("CUSR0000SEHF01", "Electricity"), ("CUSR0000SETE", "Car insurance")]]
+                                                      ("CUSR0000SEHF01", "Electricity"), ("CUSR0000SAS4", "Transportation services")]]
     ok = [c for _, c in parts if num(c)]
     if ok:
         avg = sum(ok) / len(ok)
-        add("Necessities inflation", f"{pct(avg)} in 1 yr", level(avg, "up", 0.03, 0.05), None, True,
+        pay = yoy(S, "AHETPI", TODAY)
+        gap = avg - pay if num(pay) else None
+        if num(gap):
+            st = R if (avg >= 0.05 or gap >= 0.01) else Y if (avg >= 0.03 or gap >= 0) else G
+            delta = f"vs pay {pct(pay)}: " + (f"pay ahead by {abs(gap)*100:.1f} pts" if gap < 0 else f"prices ahead by {gap*100:.1f} pts")
+            value = f"{pct(avg)} in 1 yr"
+            rule = "Yellow when essentials rise as fast as pay or hit 3% a year; red when they outrun pay by 1 pt or hit 5%"
+        else:
+            st, delta, value, rule = level(avg, "up", 0.03, 0.05), None, f"{pct(avg)} in 1 yr", "Yellow at 3%, red at 5% (wage data missing)"
+        add("Essentials vs paychecks", value, st, delta, (gap >= 0) if num(gap) else True,
             series_tail("CUSR0000SEHF01"), last(S["CUSR0000SAF11"])[0],
-            "Average of: " + ", ".join(f"{nm} {pct(c)}" for nm, c in parts if num(c)) + ". Bars show electricity.",
-            "Yellow at 3%, red at 5%")
+            "Average yearly price rise for essentials (" + ", ".join(f"{nm} {pct(c)}" for nm, c in parts if num(c)) +
+            ") against hourly pay for production and nonsupervisory workers, the bottom 80% of the workforce. "
+            "Essentials still rise, but the squeeze only builds when they outrun paychecks. Bars show electricity.", rule)
     v, v1 = at(S["UMCSENT"], TODAY), at(S["UMCSENT"], TODAY - days(90))
     if num(v, v1):
-        add("Consumer sentiment", f"{v:.0f}", level(v, "down", 75, 60), f"{v - v1:+.0f} in 3 mo", v < v1,
+        add("Consumer sentiment", f"{v:.0f}", level(v, "down", 75, 60), f"{v - v1:+.1f} in 3 mo", v < v1,
             series_tail("UMCSENT"), last(S["UMCSENT"])[0], "University of Michigan survey. How households feel.", "Yellow under 75, red under 60")
     v, v1 = at(S["DRCCLACBS"], TODAY), at(S["DRCCLACBS"], TODAY - days(365))
     if num(v, v1):
@@ -830,10 +896,12 @@ def buildup(S, spx):
     rows, add = _rows()
     h = at(S["BAMLH0A0HYM2"], TODAY)
     if num(h):
-        st = R if h <= 2.6 else Y if h <= 3.0 else G
-        add("Credit complacency", f"junk {h:.2f}%", st, "can snap wider fast", "note", tail(S, "BAMLH0A0HYM2", 1095), last(S["BAMLH0A0HYM2"])[0],
-            "Very tight junk spreads mean investors are paid little for risk, which leaves room for a sudden repricing. The 2007 low was about 2.4%.",
-            "Yellow at 3.0% or tighter, red at 2.6% or tighter")
+        st = R if h <= 3.0 else Y if h <= 3.75 else G
+        add("Credit complacency", f"junk spread {h:.2f}%", st, "lower = more complacent", "note", tail(S, "BAMLH0A0HYM2", 1095), last(S["BAMLH0A0HYM2"])[0],
+            "This is the extra yield junk bonds pay over Treasuries. Here LOW is the warning: thin spreads mean investors are barely paid for risk, "
+            "which leaves room for a sudden repricing. The long-run average is around 5%; the 2007 low was about 2.4%. (The crisis-core light reads "
+            "the same spread the other way, for stress that is already happening.)",
+            "Yellow at 3.75% or tighter, red at 3.0% or tighter")
     mc = quarterly(join(S["NCBEILQ027S"], S["GDP"], lambda a, b: a / 1000 / b * 100))
     if len(mc) > 40:
         pc = pctile([v for _, v in mc], mc[-1][1])
@@ -987,14 +1055,6 @@ def apply_guards(bottoms, guards):
         if fails and b["st"] == G:
             b["tier"], b["st"] = "Bottom pattern, but blocked: 1/3 max", Y
 
-def djc_trend(weeks):
-    full = [w for w in weeks if not w["partial"]]
-    rec, base = full[-4:], full[-12:-4]
-    ra = sum(w["jobs"] for w in rec) / max(len(rec), 1); ba = sum(w["jobs"] for w in base) / max(len(base), 1)
-    chg = ra / ba - 1 if ba else None
-    if not num(chg): return None, None
-    return ("Rising" if chg >= 0.25 else "Easing" if chg <= -0.20 else "Steady"), chg
-
 # =========================================================================== watchlist logic
 
 def tech(p):
@@ -1009,10 +1069,12 @@ def tech(p):
     return dict(a20=a20, a200=a200, rng=rng, vs20=vs20, trend=trend, setup=setup,
                 off_high=price / p["high52"] - 1, day=price / p["prev"] - 1 if p["prev"] else None, m1=m1)
 
-def price_status(m):
-    """Price tiles: green = uptrend, red = downtrend and still falling, yellow = mixed."""
-    if m["trend"] == "Uptrend": return G if (not num(m["m1"]) or m["m1"] > -0.05) else Y
-    return R if (num(m["m1"]) and m["m1"] < 0) else Y
+def price_status(m, t3=None):
+    """Price tiles: green = above the 200-day and the vol-adjusted trend isn't bearish; red = below the 200-day and
+    bearish or still falling; yellow = the two trend reads disagree."""
+    if m["trend"] == "Uptrend":
+        return G if (t3 != "Bearish" and (not num(m["m1"]) or m["m1"] > -0.05)) else Y
+    return R if (t3 == "Bearish" or (num(m["m1"]) and m["m1"] < 0)) and t3 != "Bullish" else Y
 
 def signal(regime, setup, trend):
     if regime == "NO DATA": return ("Awaiting data", "grey", "None")
@@ -1320,7 +1382,7 @@ def kiss_alloc(mreg, tr_stock, tr_gold, tr_bond, tr_btc, stress):
     dfn = 30 * TM.get(tr_def or "Neutral", 0.5)
     btc = 10 * TM.get(tr_btc or "Neutral", 0.5)
     return dict(stocks=stocks, smax=smax, dfn=dfn, def_name=def_name, btc=btc, cash=100 - stocks - dfn - btc,
-                brake=brake, tr_stock=tr_stock, tr_def=tr_def, tr_btc=tr_btc, mreg=mreg)
+                brake=brake, tr_stock=tr_stock, tr_def=tr_def, tr_btc=tr_btc, tr_gold=tr_gold, mreg=mreg)
 
 # ---- trigger dials: each input reads 0 when calm, 70 at its red line, 100 at a crisis extreme
 def sc_in(v, calm, red, ext):
@@ -1762,6 +1824,7 @@ def stale_limit(src, name, S):
         gaps = sorted((s[i][0] - s[i - 1][0]).days for i in range(max(1, len(s) - 10), len(s)))
         g = gaps[len(gaps) // 2] if gaps else 1
         if name in ("IOER",): return None          # discontinued in 2021; kept only for the track record
+        if name.startswith("IHLIDX"): return 30   # Indeed: daily index, but FRED posts it weekly with a 1-2 week lag (longer on holidays)
         return 14 if g <= 1.5 else 28 if g <= 8 else 100 if g <= 40 else int(g * 2.5 + 30)
     return {"Yahoo": 7, "CFTC": 14, "DefiLlama": 5, "Treasury": 75}.get(src)
 
@@ -1793,6 +1856,13 @@ def health_report(S, dj):
         if len(wk) == 4 and all(w["jobs"] == 0 for w in wk) and any((v or 0) > 0 for v in (dj.get("ests") or {}).values()):
             probs.append(dict(src="DailyJobCuts", name="Layoff list", sev="yellow",
                               issue="Zero announced cuts for 4 straight weeks while monthly estimates show cuts. The source page has probably changed format."))
+        thin = []
+        for m0, est in est_months(dj.get("ests")):
+            got = sum(e[2] or 0 for e in dj.get("entries", []) if e[0].year == m0.year and e[0].month == m0.month)
+            if got < 0.4 * est: thin.append(f"{m0.strftime('%B')} ({got:,} read vs their {est:,} estimate)")
+        if thin:
+            probs.append(dict(src="DailyJobCuts", name="Layoff list", sev="grey",
+                              issue="Partial read of " + "; ".join(thin) + ". The trend uses their monthly estimate, so the verdict isn't affected; the weekly bars for that month are understated."))
     core_bad = [p for p in probs if p["sev"] == "red"]
     tone = "red" if core_bad else "yellow" if any(p["sev"] == "yellow" for p in probs) else "green"
     return dict(probs=probs, n_ok=n_ok, n=len(HEALTH), tone=tone, core_bad=[p.get("short", p["name"]) for p in core_bad])
@@ -1847,6 +1917,9 @@ ADDON_CSS = """
 .ftrack i{position:absolute;top:0;height:10px;border-radius:5px;background:var(--c)}
 .ftrack u{position:absolute;left:50%;top:-3px;width:2px;height:16px;background:var(--ink)}
 .flow b{text-align:right;color:var(--c);font-variant-numeric:tabular-nums}
+.lread{margin:6px 0 8px;padding:8px 11px;border-radius:10px;background:var(--cb);font-size:14px;line-height:1.4}.lread b{color:var(--c)}
+.flow.ftot{border-top:1px solid var(--line);padding-top:8px;margin-top:8px;font-weight:700;font-size:14px}.flow.ftot .ftrack{height:14px}.flow.ftot .ftrack i{height:14px}
+.flow.ftot b{font-size:16px}.ftw{margin:0 0 4px 128px;font-size:12px;font-weight:700;color:var(--c)}
 .ladder{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
 .ladder span{font-size:12.5px;font-weight:600;border-radius:999px;padding:5px 10px;border:1px solid var(--line);color:var(--mut)}
 .ladder span.on{background:var(--cb);color:var(--c);border:2px solid var(--c);font-weight:700}
@@ -2057,8 +2130,23 @@ def html_ball(d):
         frac = min(1.0, abs(v) / 600)
         pos = "left:50%" if v >= 0 else "right:50%"
         return f'<div class="flow s-{tone}"><span>{label}</span><div class="ftrack"><i style="{pos};width:{frac*50:.1f}%"></i><u></u></div><b>{"+" if v > 0 else "&#8722;" if v < 0 else ""}${abs(v):,.0f}B</b></div>'
-    flows = flow("US nozzles 1&#8211;6", b["us_d"], "green" if (b["us_d"] or 0) >= 0 else "red") + flow("Global nozzle 10", b["foreign"], "green" if (b["foreign"] or 0) >= 0 else "red")
-    net = f'Net <b style="color:var(--{"g" if (b["g_d"] or 0) >= 0 else "r"})">{"+" if (b["g_d"] or 0) >= 0 else "&#8722;"}${abs(b["g_d"] or 0):,.0f}B</b> over 13 weeks. Nozzles 7&#8211;9 sit outside this total: they soak up bonds rather than create money.' if num(b["g_d"]) else ""
+    def grp_sum(keys):
+        v = [z["flow"] for z in b["noz"] if z["key"] in keys and num(z.get("flow"))]
+        return sum(v) if v else None
+    us_n, ab_n, fx_n = (grp_sum(("runoff", "tga", "rrp", "bills", "emer", "swaps")), grp_sum(("tbills", "banks", "stable")),
+                        grp_sum(("foreign",)))
+    tot = sum(v for v in (us_n, ab_n, fx_n) if num(v)) if any(num(v) for v in (us_n, ab_n, fx_n)) else None
+    missing = [str(z["n"]) for z in b["noz"] if z["n"] <= 10 and not num(z.get("flow"))]
+    sgn = lambda v: "green" if v >= 0 else "red"
+    flows = (flow("US money, 1&#8211;6", us_n, sgn(us_n or 0)) + flow("Foreign central banks, 10", fx_n, sgn(fx_n or 0))
+             + flow("Bond buyers, 7&#8211;9", ab_n, sgn(ab_n or 0)))
+    if num(tot):
+        tt = "red" if tot <= -25 else "green" if tot >= 25 else "yellow"
+        word = "net outflow: tightening" if tot <= -25 else "net inflow: easing" if tot >= 25 else "roughly balanced"
+        flows += f'<div class="flow ftot s-{tt}"><span>Net flow, all nozzles</span><div class="ftrack"><i style="{"left:50%" if tot >= 0 else "right:50%"};width:{min(1.0, abs(tot) / 600)*50:.1f}%"></i><u></u></div><b>{"+" if tot > 0 else "&#8722;" if tot < 0 else ""}${abs(tot):,.0f}B</b></div><p class="ftw s-{tt}">{word}</p>'
+    net = ("The ball itself is money only (nozzles 1&#8211;6 and 10)" + (f': <b style="color:var(--{"g" if b["g_d"] >= 0 else "r"})">{"+" if b["g_d"] >= 0 else "&#8722;"}${abs(b["g_d"]):,.0f}B</b>' if num(b["g_d"]) else "")
+           + ". Bond buyers 7&#8211;9 don&#39;t create money, but they ease the strain by soaking up Treasury supply, so the total counts them. "
+           + "Nozzle 11 (the dollar) is a percent, not dollars, so it sits outside." + (f" No data for nozzle {', '.join(missing)}." if missing else ""))
     ladder = "".join(f'<span class="{"on s-" + BALL_TONE[s] if s == b["state"] else ""}">{s}</span>' for s in BALL_LADDER)
     hits = b["stealth_hits"]
     if b["official_easing"]:
@@ -2148,7 +2236,10 @@ def html_regime(d):
         rows_ = kr("Stocks", "VT", kz["stocks"], kz["smax"], kz["tr_stock"],
                    f'{"Risk-on regime, so up to 60%." if kz["smax"] == 60 else "Risk-off regime, so capped at 30%."} Full size when trend is bullish, half when neutral, none when bearish.' + (" Cut to half by your RED crisis regime." if kz["brake"] else ""))
         rows_ += kr(kz["def_name"], "GLDM" if kz["def_name"] == "Gold" else "IEF or TLT", kz["dfn"], 30, kz["tr_def"],
-                    "Gold protects against financial repression; in Deflation this slot moves to Treasuries.")
+                    "Gold protects against financial repression; in Deflation this slot moves to Treasuries." if kz["def_name"] == "Gold" else
+                    "Why no gold right now: in Deflation (growth and inflation both slowing) this 30% slot moves from gold to Treasuries, "
+                    "which usually do better when both fall. Gold comes back when the regime leaves Deflation, sized by its own trend "
+                    f"(now {(kz.get('tr_gold') or 'n/a').lower()}).")
         rows_ += kr("Bitcoin", "FBTC or IBIT", kz["btc"], 10, kz["tr_btc"], "The highest-octane slot, sized by its own trend.")
         rows_ += f'<div class="krow"><div>Cash<small>Whatever isn&#39;t invested. ETF: USFR or a money market fund.</small></div><b>{kz["cash"]:.0f}%</b></div>'
         sizing = f'''<div class="kiss" id="sizing"><b style="font-family:'Inter Tight',Inter,sans-serif;font-size:17px">KISS-style sizing</b>
@@ -2220,7 +2311,7 @@ def html_track(d):
         items += f'''<li><div><b>{E(r["name"])}</b><small>{". ".join(bits)}.</small></div><span class="pill s-{r["tone"]}">{E(r["verdict"])}</span></li>'''
     drops = ", ".join(f'{pk.strftime("%b %Y")} ({dp*100:.0f}%)' for pk, tr_, dp in tk["drops"])
     return f'''<section id="track"><h2>Signal track record</h2>
-<p class="lede">Each crisis light, replayed week by week since 2000 with today&#39;s exact rules. A light earns trust if most of its red episodes led to a real drop and it flagged most of the big ones. Funding only has data from 2018 (SOFR), so it can&#39;t be judged yet.</p>
+<p class="lede">Each crisis light, replayed week by week since 2000 with today&#39;s exact rules. A light earns trust if most of its red episodes led to a real drop and it flagged most of the big ones. Two lights can&#39;t be judged fairly yet: Funding only has data from 2018 (SOFR), and Credit uses ICE junk-bond spreads, which FRED now limits to the last 3 years, so its replay only covers about the last 3 years.</p>
 <ul class="trk">{items}</ul><p class="muted fine">Big S&amp;P drops since 2000, by the date of the peak: {drops}. Rules tuned with hindsight always look better than they will live, so treat these as a guide to which lights to weigh, not as odds. The new trigger dials will build their own record in history.json.</p></section>'''
 
 def html_health(d):
@@ -2241,7 +2332,7 @@ def html_health(d):
 NEW_IDS = ["WSHOBL", "WSHOSHO", "WLCFLL", "WORAL", "SWPT", "RPONTSYD", "SOFR99", "TASACBW027SBOG", "T5YIFR"]
 FRED_IDS = sorted(({g[2] for g in GAUGES} | {"IORB", "FGRECPT", "DFF", "WALCL", "DGS2", "DEXJPUS", "IRLTLT01JPM156N",
     "WFRBST01134", "WFRBSB50215", "LNS14000036", "CES6054150001", "USINFO", "TEMPHELPS", "JTSQUR",
-    "CUSR0000SAF11", "CUSR0000SAH1", "CUSR0000SEHF01", "CUSR0000SETE", "UMCSENT", "DRCRELEXFACBS", "BAMLH0A3HYC",
+    "CUSR0000SAF11", "CUSR0000SAH1", "CUSR0000SEHF01", "CUSR0000SAS4", "AHETPI", "UMCSENT", "DRCRELEXFACBS", "BAMLH0A3HYC",
     "RIFSPPFAAD90NB", "DTB3", "IC4WSA", "JTSLDR", "IHLIDXUS", "TDSP", "WTREGEN", "RRPONTSYD", "WRESBAL", "ECBASSETSW", "DEXUSEU",
     "JPNASSETS", "THREEFYTP10", "USALOLITOAASTSAM", "NOCDFSA066MSFRBPHI", "NOCDINA066MNFRBNY", "PERMIT", "SUBLPDRCSN",
     "STDSAUTO", "NFCIRISK"} | {w[0] for w in WHITE_COLLAR}) - {"X:CP", "X:CCCHY", "X:VIXT", "X:BREADTH", "X:EBP"})
@@ -2350,36 +2441,6 @@ def build():
     # ---- fed tile
     fp = fed_parts(S, TODAY)
 
-    # ---- dale vs karsan
-    duel = []
-    icsa, sahm = at(S["ICSA"], TODAY), at(S["SAHMREALTIME"], TODAY)
-    if num(icsa, sahm):
-        k = icsa / 1000
-        side = "Karsan" if (k >= 250 or sahm >= 0.5) else "Dale" if (k < 230 and sahm < 0.3) else None
-        duel.append(("Recession?", f"Claims {k:,.0f}k, Sahm {sahm:.2f}", side, "Dale: no recession (claims under 230k)", "Karsan: claims 250k+ or Sahm 0.5+"))
-    y10 = at(t10, TODAY)
-    if num(y10):
-        duel.append(("10-yr yield", f"{y10:.2f}%", "Karsan" if y10 >= 5.5 else "Dale" if y10 <= 4.75 else None, "Dale: back under 4.75%", "Karsan: 5.5% or higher"))
-    hyv = at(hy, TODAY); hylo = min_between(hy, TODAY - days(120), TODAY)
-    if num(hyv):
-        side = "Karsan" if (hyv >= 5 or (num(hylo) and hyv - hylo >= 1.5)) else "Dale" if hyv <= 4 else None
-        duel.append(("Credit", f"Junk spread {hyv:.2f}%", side, "Dale: stays under 4%", "Karsan: 5%+ or a 1.5-pt blowout"))
-    if num(off):
-        side = "Karsan" if off <= -0.25 else "Dale" if -0.20 <= off <= -0.10 else None
-        duel.append(("Size of the drop", f"SPY {pct(off)} from high", side, "Dale: a 10-20% correction", "Karsan: a 25-40% crash"))
-    if spy and len(spy["closes"]) > 22:
-        m1 = spy["price"] / spy["closes"][-22] - 1
-        if TODAY <= dt.date(2026, 12, 31):
-            duel.append(("Year-end direction", f"SPY {pct(m1)} over 1 month", "Dale" if m1 <= -0.02 else "Karsan" if m1 >= 0.02 else None,
-                         "Dale: risk-off, stocks drift lower", "Karsan: positive year-end flows lift stocks"))
-        elif TODAY <= dt.date(2027, 3, 31):
-            duel.append(("Crisis window (Jan-Mar 2027)", f"SPY {pct(off)} from high", "Karsan" if off <= -0.20 else None,
-                         "Dale: no crash in the window", "Karsan: crash by end of March"))
-        elif TODAY <= dt.date(2027, 6, 30):
-            duel.append(("Crisis window verdict", f"SPY {pct(off)} from high", "Dale" if off > -0.20 else "Karsan",
-                         "Dale: window passed without a crash", "Karsan: bear market by mid-2027"))
-    nd = sum(1 for x in duel if x[2] == "Dale"); nk = sum(1 for x in duel if x[2] == "Karsan")
-
     # ---- liquidity and bottoms
     us_liq, g_liq = liquidity(S)
     lq = g_liq if len(g_liq) > 20 else us_liq
@@ -2449,7 +2510,8 @@ def build():
     jb = jobs(S, P, dj)
     bu = buildup(S, spx)
     weeks = djc_weeks(dj) if dj.get("ok") else []
-    lay_trend = djc_trend(weeks)[0] if weeks else None
+    lay = layoff_trend(weeks, dj) if weeks else dict(trend=None, tone="grey", big=[], months=[], gaps=0)
+    lay_trend = lay["trend"]
     guards = trap_guards(core, S, P, capitulation, lay_trend)
     apply_guards(bottoms, guards)
     nb_conf = sum(1 for b in bottoms if b["st"] == G); nb_bot = sum(1 for b in bottoms if b["st"] in (G, Y))
@@ -2470,7 +2532,8 @@ def build():
         if p and len(p["closes"]) > 25:
             m = tech(p)
             bs = next((b_ for b_ in bottoms if b_["sym"] == sym), None)
-            hard.append(dict(name=nm, sub=sub, price=p["price"], st=price_status(m), spark=p["closes"], bscore=bs["n"] if bs else None, t3=trend3(p["series"])[0], **m))
+            t3_ = trend3(p["series"])[0]
+            hard.append(dict(name=nm, sub=sub, price=p["price"], st=price_status(m, t3_), spark=p["closes"], bscore=bs["n"] if bs else None, t3=t3_, **m))
         else:
             hard.append(dict(name=nm, sub=sub, price=None, st=N, spark=[], day=None, m1=None, off_high=None, trend="", t3=None))
     g_, s_, brent = (P["GC=F"] or {}).get("price"), (P["SI=F"] or {}).get("price"), at(S["DCOILBRENTEU"], TODAY)
@@ -2523,7 +2586,7 @@ def build():
              regime=regime, calc=calc, calc_prev=calc_prev, override=override, core=core, reds=reds, yels=yels,
              reds_prev=reds_prev, gauges=gauges, pivots=pivots, npiv=npiv, caps=caps, ncap=ncap, capitulation=capitulation,
              fp=fp, fed_light=core[-1], fedodds=fedodds, polys=polys, rwatch=rwatch, rwatch_prev=rwatch_prev, lstate=lstate, ltone=ltone, lstate_prev=lstate_prev, liq_rows=liq_rows, bottoms=bottoms,
-             nb_conf=nb_conf, nb_bot=nb_bot, howell=howell, guards=guards, lead=lead, liq_ok=liq_ok, usd_ok=usd_ok, duel=duel, nd=nd, nk=nk, ms=ms, jb=jb, bu=bu, weeks=weeks, dj=dj, wc=wc, wc_all=wc_all, hard=hard, ratios=ratios, watch=watch, off=off)
+             nb_conf=nb_conf, nb_bot=nb_bot, howell=howell, guards=guards, lead=lead, liq_ok=liq_ok, usd_ok=usd_ok, ms=ms, jb=jb, bu=bu, weeks=weeks, dj=dj, lay=lay, wc=wc, wc_all=wc_all, hard=hard, ratios=ratios, watch=watch, off=off)
     prev_hist = load_history()
     snap = make_snapshot(d)
     d["snap"] = snap
@@ -3130,43 +3193,68 @@ def render(d):
     ms_counts = {k: sum(1 for r in ms if r["st"] == k) for k in (R, Y, G)}
     ms_rows = "".join(mrow(r["name"], r["value"], r["st"], r["delta"], r["worse"], r["spark"], r["asof"], r["meaning"], r["rule"]) for r in ms)
 
-    gauge_html, cats = [], []
+    cats = []
     for g in d["gauges"]:
-        if g["cat"] not in cats:
-            cats.append(g["cat"]); gauge_html.append(f'<h3>{E(g["cat"])}</h3>')
-        du = "pts" if g["unit"] in ("%", "net %", "pts") else g["unit"]
-        dtxt = (fmt(g["d"], du, True) + (" pts" if du == "pts" else "") + " in 1 mo") if num(g["d"]) else ""
-        rule = g.get("rule") or f'Yellow at {fmt(g["y"], g["unit"])}, red at {fmt(g["r"], g["unit"])} ({"higher" if g["direction"]=="up" else "lower"} is worse). Source: {g["sid"].replace("X:", "derived ")}'
-        gauge_html.append(mrow(g["name"], g.get("vtext") or fmt(g["v"], g["unit"]), g["st"], dtxt, g["worse"], g["spark"], g["asof"], g["meaning"], rule, "g-" + slug(g["name"])))
+        if g["cat"] not in cats: cats.append(g["cat"])
+    gauge_html = []
+    for cat in cats:
+        gs = [g for g in d["gauges"] if g["cat"] == cat]
+        rows_ = []
+        for g in gs:
+            du = "pts" if g["unit"] in ("%", "net %", "pts") else g["unit"]
+            dtxt = (fmt(g["d"], du, True) + (" pts" if du == "pts" else "") + " in 1 mo") if num(g["d"]) else ""
+            rule = g.get("rule") or f'Yellow at {fmt(g["y"], g["unit"])}, red at {fmt(g["r"], g["unit"])} ({"higher" if g["direction"]=="up" else "lower"} is worse). Source: {g["sid"].replace("X:", "derived ")}'
+            rows_.append(mrow(g["name"], g.get("vtext") or fmt(g["v"], g["unit"]), g["st"], dtxt, g["worse"], g["spark"], g["asof"], g["meaning"], rule, "g-" + slug(g["name"])))
+        cnt = {k: sum(1 for g in gs if g["st"] == k) for k in (R, Y, G, N)}
+        wt = TONE[worst(*[g["st"] for g in gs])] if any(g["st"] != N for g in gs) else "grey"
+        chips = "".join(f'<span class="gc s-{TONE[k]}">{cnt[k]}</span>' for k in (R, Y, G) if cnt[k])
+        gauge_html.append(f'<details class="gcat s-{wt}" id="gc-{slug(cat)}"><summary><span class="bar"></span><b>{E(cat)}</b>'
+                          f'<span class="gcs">{chips}</span></summary>{"".join(rows_)}</details>')
 
     # ---------------- jobs and layoffs
     jb = d["jb"]
     jb_rows = "".join(mrow(r["name"], r["value"], r["st"], r["delta"], r["worse"], r["spark"], r["asof"], r["meaning"], r["rule"]) for r in jb)
     wk = d["weeks"]
-    djc_html, lay_trend, lay_tone = "", None, "grey"
+    lay = d.get("lay") or {}
+    lay_trend, lay_tone = lay.get("trend"), lay.get("tone", "grey")
+    djc_html = ""
     if wk:
-        full = [w for w in wk if not w["partial"]]
-        rec, base = full[-4:], full[-12:-4]
-        ra = sum(w["jobs"] for w in rec) / max(len(rec), 1); ba = sum(w["jobs"] for w in base) / max(len(base), 1)
-        rc = sum(w["count"] for w in rec) / max(len(rec), 1); bc = sum(w["count"] for w in base) / max(len(base), 1)
-        chg = ra / ba - 1 if ba else None
-        cchg = rc / bc - 1 if bc else None
-        if num(chg):
-            lay_trend = "Rising" if chg >= 0.25 else "Easing" if chg <= -0.20 else "Steady"
-            lay_tone = "red" if chg >= 0.25 else "yellow" if chg >= 0.10 else "green"
         mx = max(max(w["jobs"] for w in wk), 1)
         W, H, n = 320, 96, len(wk); bw = W / n
-        bars = "".join(f'<rect x="{i*bw+2:.1f}" y="{H-14-(w["jobs"]/mx)*(H-24):.1f}" width="{bw-4:.1f}" height="{max((w["jobs"]/mx)*(H-24),1):.1f}" rx="2" class="{"pb" if w["partial"] else "fb"}"><title>Week of {w["start"].strftime("%b %-d")}: {w["jobs"]:,} jobs in {w["count"]} announcements{" (week in progress)" if w["partial"] else ""}</title></rect>' for i, w in enumerate(wk))
-        avg_y = H - 14 - (ra / mx) * (H - 24)
-        bars += f'<line x1="{W-4*bw-bw:.1f}" x2="{W-bw:.1f}" y1="{avg_y:.1f}" y2="{avg_y:.1f}" class="avg"/>'
+        def bar(i, w):
+            if w.get("gap"):
+                return (f'<rect x="{i*bw+2:.1f}" y="{H-24:.1f}" width="{bw-4:.1f}" height="10" rx="2" class="gb"><title>Week of {w["start"].strftime("%b %-d")}: '
+                        f'only {w["count"]} entries read, probably a gap in our scrape. Left out of the averages.</title></rect>')
+            hh = max((w["jobs"] / mx) * (H - 24), 1)
+            return (f'<rect x="{i*bw+2:.1f}" y="{H-14-hh:.1f}" width="{bw-4:.1f}" height="{hh:.1f}" rx="2" class="{"pb" if w["partial"] else "fb"}">'
+                    f'<title>Week of {w["start"].strftime("%b %-d")}: {w["jobs"]:,} jobs in {w["count"]} announcements{" (week in progress)" if w["partial"] else ""}</title></rect>')
+        bars = "".join(bar(i, w) for i, w in enumerate(wk))
+        if num(lay.get("ra")):
+            avg_y = H - 14 - (min(lay["ra"], mx) / mx) * (H - 24)
+            bars += f'<line x1="{W-4*bw-bw:.1f}" x2="{W-bw:.1f}" y1="{avg_y:.1f}" y2="{avg_y:.1f}" class="avg"/>'
         bars += f'<text x="0" y="{H-1}" class="ax">{wk[0]["start"].strftime("%b %-d")}</text><text x="{W}" y="{H-1}" text-anchor="end" class="ax">this week</text>'
-        ests = d["dj"].get("ests", {})
-        est_txt = " &middot; ".join(f"{k} est. {v:,}" for k, v in list(ests.items())[-2:])
-        djc_html = f'''<div class="djc"><div class="djh"><b>Announced layoffs, by week</b><span class="pill s-{lay_tone}">{lay_trend or "n/a"}</span></div>
+        ms_ = lay.get("months") or []
+        if num(lay.get("mchg")) and len(ms_) >= 2:
+            prior = ms_[-3:-1] if len(ms_) >= 3 else ms_[-2:-1]
+            pav = sum(v for _, v in prior) / len(prior)
+            prior_lbl = "\u2013".join(dd_.strftime("%b") for dd_, _ in prior) if len(prior) > 1 else prior[0][0].strftime("%b")
+            mline = (f'<b>{ms_[-1][0].strftime("%B")}: {ms_[-1][1]:,}</b> US job cuts vs a {pav:,.0f} average for {prior_lbl} '
+                     f'(<span class="{"neg" if lay["mchg"] > 0 else "pos"}">{pct(lay["mchg"])}</span>), per DailyJobCuts&#39; own monthly estimate. This sets the trend.')
+        else:
+            mline = "DailyJobCuts&#39; monthly estimate wasn&#39;t readable, so the trend uses our weekly tally."
+        if num(lay.get("cur")): mline += f' {TODAY.strftime("%B")} so far: {lay["cur"]:,}.'
+        wline = (f'Our weekly tally of their list: <b>{pct(lay["wchg"])}</b> for the last 4 weeks vs the 8 before'
+                 + (f', leaving out {lay["gaps"]} week{"s" if lay["gaps"] != 1 else ""} we failed to read (grey)' if lay.get("gaps") else "")
+                 + '. Noisier: it includes plans spread over months or years.') if num(lay.get("wchg")) else \
+                ("Our weekly tally has too many gaps to compare right now" + (f' ({lay["gaps"]} grey weeks)' if lay.get("gaps") else "") + ".")
+        big = lay.get("big") or []
+        bline = ("Big announcements in the last 4 weeks, capped at 5,000 each in the weekly math: " +
+                 "; ".join(f'{E(nm_)} {j_:,} ({dd_.strftime("%b %-d")})' for dd_, nm_, j_ in big) + ".") if big else ""
+        djc_html = f'''<div class="djc"><div class="djh"><b>Announced layoffs</b><span class="pill s-{lay_tone}">{lay_trend or "n/a"}</span></div>
+<p class="djs">{mline}</p>
 <svg viewBox="0 0 {W} {H}" class="bars" role="img" aria-label="Weekly announced job cuts, last 13 weeks">{bars}</svg>
-<p class="djs">Last 4 weeks: <b>{ra:,.0f}</b> jobs/week in {rc:.0f} announcements, <span class="{'neg' if num(chg) and chg > 0 else 'pos'}">{pct(chg)}</span> vs the 8 weeks before
-({'+' if num(cchg) and cchg > 0 else ''}{pct(cchg, False) if num(cchg) else 'n/a'} in announcement count). {est_txt}</p>
-<p class="muted fine">Tallied from <a href="https://www.dailyjobcuts.com/">DailyJobCuts.com</a> once a day. Counts only announcements with a number; percentages and "no #" entries count as announcements only. The dashed line is the 4-week average; the pale bar is this week so far.</p></div>'''
+<p class="djs">{wline} {bline}</p>
+<p class="muted fine">Announcements are not layoffs yet: many are phased, global or never happen, which is why jobless claims (actual US filings) can fall while this list grows. From <a href="https://www.dailyjobcuts.com/">DailyJobCuts.com</a>, read once a day; entries tagged as outside the US and hiring news are left out. The dashed line is the 4-week average; the pale bar is this week so far.</p></div>'''
     wc, wc_all = d["wc"], d["wc_all"]
     wc_html = ""
     if wc:
@@ -3206,7 +3294,7 @@ def render(d):
     else: lverd, lvt = "No hard-asset bottom yet. Hold dry powder", "red" if d["ltone"] == R else "grey"
     cards = []
     for b_ in bt:
-        dots = "".join(f'<i class="{"on" if c[1] else ""}"></i>' for c in b_["checks"])
+        dots = '<i class="on"></i>' * b_["n"] + '<i></i>' * (len(b_["checks"]) - b_["n"])  # fill left to right; the table shows which checks
         blk = f'<span class="blk">Blocked: {E(", ".join(b_["blocked"]))}</span>' if b_["blocked"] and b_["n"] >= 3 else ""
         cards.append(f'''<div class="bcard s-{TONE[b_["st"]]}"><div class="bh"><b>{E(b_["name"])}</b><span>{money(b_["price"])}</span></div>
 <div class="bs"><span class="bn">{b_["n"]}<small>/6</small></span><span class="dots">{dots}</span></div><span class="pill">{E(b_["tier"])}</span>{blk}</div>''')
@@ -3238,20 +3326,22 @@ def render(d):
         area = f"M{lp[0][0]:.1f},{H/2:.1f} " + " ".join(f"L{x:.1f},{y:.1f}" for x, y in lp) + f" L{lp[-1][0]:.1f},{H/2:.1f} Z" if lp else ""
         bl = " ".join(f"{x:.1f},{y:.1f}" for x, y in bp)
         tx = X(TODAY)
-        lead_svg = f'''<div class="lead"><div class="djh"><b>Liquidity leads Bitcoin by ~13 weeks</b></div>
+        fut = [v for dd, v in ld["l"] if dd > TODAY]
+        if fut:
+            neg = sum(1 for v in fut if v < 0) / len(fut)
+            until = max(dd for dd, _ in ld["l"]).strftime("%b %-d")
+            if neg >= 0.7: rd, rt = f"Points to weak Bitcoin momentum through about {until}: liquidity has been shrinking, and Bitcoin tends to follow about 3 months later.", "red"
+            elif neg <= 0.3: rd, rt = f"Points to firmer Bitcoin momentum through about {until}: liquidity has been growing, and Bitcoin tends to follow about 3 months later.", "green"
+            else: rd, rt = f"Mixed signal through about {until}: liquidity momentum has been flipping between growth and shrinkage.", "yellow"
+            reading = f'<p class="lread s-{rt}"><b>What it says now.</b> {E(rd)}</p>'
+        else: reading = ""
+        lead_svg = f'''<div class="lead"><div class="djh"><b>Liquidity leads Bitcoin by ~13 weeks</b></div>{reading}
 <svg viewBox="0 0 {W} {H}" class="leadc" role="img" aria-label="Liquidity momentum shifted 13 weeks ahead vs Bitcoin momentum">
 <rect x="{tx:.1f}" y="0" width="{W-tx:.1f}" height="{H}" class="fut"/><line x1="0" x2="{W}" y1="{H/2}" y2="{H/2}" class="zero"/>
 <path d="{area}" class="la"/><polyline points="{bl}" class="bl"/><line x1="{tx:.1f}" x2="{tx:.1f}" y1="0" y2="{H}" class="now"/>
 <text x="{tx+4:.1f}" y="12" class="ax">next 13 wks</text><text x="2" y="{H-3}" class="ax">{x0.strftime("%b %Y")}</text></svg>
 <p class="leg"><span><i class="k1"></i>Liquidity, 6-wk change, shifted 13 wks ahead</span><span><i class="k2"></i>Bitcoin, 6-wk change</span></p>
-<p class="muted fine">Both scaled to fit. The shaded area past today is where liquidity points Bitcoin next, per Howell's lead. A guide, not a promise: Howell reports an R-squared of about 0.3.</p></div>'''
-
-    # ---------------- dale vs karsan
-    nd, nk = d["nd"], d["nk"]; nu = len(d["duel"]) - nd - nk
-    lead = "Leaning Dale" if nd > nk else "Leaning Karsan" if nk > nd else "Too close to call"
-    dpct = round(100 * nd / (nd + nk)) if nd + nk else 50
-    duel = "".join(f'''<li><div><b>{E(t)}</b><small>{E(reading)}</small><small class="dk"><span>{E(dw)}</span><span>{E(kw)}</span></small></div>
-<span class="pill {'p-dale' if side=='Dale' else 'p-kar' if side=='Karsan' else 's-grey'}">{E(side or 'Undecided')}</span></li>''' for t, reading, side, dw, kw in d["duel"])
+<p class="muted fine">How to read it: the grey area is liquidity's 6-week change, slid 13 weeks to the right so it lines up with the Bitcoin move it tends to predict. Above the middle line = growing, below = shrinking. Left of today you can check how well the two matched; right of today (shaded) is the forecast, already baked in by liquidity moves that have happened. Both are scaled to fit, so compare direction, not size. A guide, not a promise: Howell reports an R-squared of about 0.3.</p></div>'''
 
     # ---------------- hard assets
     hard = "".join(f'''<div class="tile s-{TONE[h["st"]]}"><div class="tn">{E(h["name"])} <small>{E(h["sub"])}</small></div>
@@ -3284,7 +3374,7 @@ def render(d):
     ov_note = f'<p class="note">Manual override on. The six lights say {d["calc"]}.</p>' if d["override"] else ""
     cap_note = '<p class="note on">Capitulation signal is ON. See "Blood in the streets".</p>' if d["capitulation"] else ""
     if len(d["bottoms"]) == 3 and d["nb_conf"] == 3:
-        cap_note += '<p class="note on">BUY IN SIZE: Bitcoin, gold and silver bottoms confirmed with liquidity turning. See "Liquidity".</p>'
+        cap_note += '<p class="note on">BUY IN SIZE: Bitcoin, gold and silver bottoms confirmed with liquidity turning. See <a href="#hard">Hard assets</a>.</p>'
     lamps = "".join(f'<a href="#light-{l["key"]}" class="s-{TONE[l["st"]]}"><i></i><span>{SHORT[l["key"]]}</span></a>' for l in d["core"])
 
     body = f'''
@@ -3310,7 +3400,7 @@ def render(d):
 <div id="chsum" class="verdict s-grey">Loading change history&hellip;</div><ul id="chlist" class="chl"></ul>
 <details id="chmore" hidden><summary>Show all changes</summary><ul id="chall" class="chl"></ul></details>
 <script type="application/json" id="snapnow">{json.dumps(d["snap"]).replace("</", "<\\/")}</script></section>
-<nav class="jump wrap"><a href="#core">Crisis core</a><a href="#triggers">Triggers</a><a href="#calendar">Next 14 days</a><a href="#regime">Regime</a><a href="#sizing">Sizing</a><a href="#recession">Recession</a><a href="#odds">Odds</a><a href="#liq">Liquidity</a><a href="#positioning">Positioning</a><a href="#blood">Blood</a><a href="#pivot">Pivot</a><a href="#fed">Fed</a><a href="#jobs">Jobs</a><a href="#main">Main St</a><a href="#buildup">Build-up</a><a href="#duel">Dale/Karsan</a><a href="#hard">Hard assets</a><a href="#gauges">Gauges</a><a href="#watch">Watchlist</a><a href="#track">Track record</a><a href="#health">Data health</a></nav>
+<nav class="jump wrap"><a href="#core">Crisis core</a><a href="#triggers">Triggers</a><a href="#calendar">Next 14 days</a><a href="#liq">Liquidity</a><a href="#regime">Regime</a><a href="#sizing">Sizing</a><a href="#hard">Hard assets</a><a href="#watch">Watchlist</a><a href="#gauges">Gauges</a><a href="#blood">Blood</a><a href="#pivot">Pivot</a><a href="#fed">Fed</a><a href="#recession">Recession</a><a href="#jobs">Jobs</a><a href="#main">Main St</a><a href="#odds">Odds</a><a href="#positioning">Positioning</a><a href="#buildup">Build-up</a><a href="#track">Track record</a><a href="#health">Data health</a></nav>
 <div class="legend wrap"><span><i class="s-green"></i>Healthy</span><span><i class="s-yellow"></i>Caution</span><span><i class="s-red"></i>Stress</span><span class="arr better">&#9660; better</span><span class="arr worse">&#9650; worse</span></div>
 <main class="wrap">
 <section id="core"><h2>Crisis core</h2><p class="lede">The six channels behind past breaks. They alone set the regime: 4+ red = RED; 2+ red, with yellows counting half = YELLOW. Tap a light for its trigger.</p>
@@ -3320,25 +3410,26 @@ def render(d):
 
 {html_calendar(d)}
 
+<section id="liq"><h2>Liquidity</h2>{html_ball(d)}
+{lead_svg}
+<h3>Howell&#39;s own change-of-view tests</h3><p class="lede">What would flip Michael Howell from bearish to bullish on Bitcoin and liquidity. YES = that condition is met.</p><ul class="chk">{hw}</ul>
+<h3>Liquidity gauges</h3>{liq_html}</section>
+
 {html_regime(d)}
 
-<section id="recession"><h2>Recession watch</h2><div class="verdict s-{rw_tone}"><b>{nrw} of 8 lit</b> &middot; {E(rw_word)} <span class="arr {rw_cls}">{rw_trend}</span></div>
-<p class="lede">The classic leading signals. One alone means little; watch for clusters and acceleration. Crisis lights measure financial stress; this measures recession risk. 2022 had stress without a recession.</p>
-<ul class="rwl">{rw_items}</ul></section>
-
-<section id="odds"><h2>Market odds</h2><p class="lede">What real-money prediction markets expect. Context only: these don't set the regime, and thin markets can be noisy.</p>{odds_html or '<p class="muted">Prediction-market data unavailable this hour.</p>'}</section>
-
-<section id="liq"><h2>Liquidity and hard-asset bottoms</h2>{html_ball(d)}
-<h3>Hard-asset bottoms</h3><div class="verdict s-{lvt}"><b>{E(lverd)}</b> <span class="muted">(liquidity momentum: {E(d["lstate"].lower())})</span></div>
+<section id="hard"><h2>Hard assets and crypto</h2><div class="verdict s-{lvt}"><b>{E(lverd)}</b> <span class="muted">(liquidity momentum: {E(d["lstate"].lower())})</span></div>
+<p class="lede">Tiles: green = uptrend (above the 200-day average and not bearish on the volatility-adjusted trend), red = downtrend and still falling, yellow = the two trend reads disagree. Gold and silver are front-month futures.</p>
+<div class="tiles">{hard}</div><p class="ratios">{ratios}</p>
+<h3>Bottom scores</h3>
 <p class="lede">Following Michael Howell: liquidity drives Bitcoin (about 8x sensitive) and gold and silver (about 2x). Each asset gets a 6-point bottom score. "Buy in size" needs 5+ points including a washout, a base above the 50-day and rising liquidity, and every bull-trap guard clear.</p>
 <div class="bcards">{"".join(cards)}</div>{matrix}
 <h3 id="guards">Bull-trap guards</h3><div class="verdict s-{gverd[1]}">{E(gverd[0])}</div>
 <p class="lede">A rebound inside a building credit or funding crisis is a trap. Any failing guard downgrades "buy in size" to 1/3 at most. The crisis and panic guards lift once the capitulation signal is on, because real bottoms come after the panic.</p>
-<ul class="guards">{gl}</ul>{lead_svg}
-<h3>Howell's own change-of-view tests</h3><ul class="chk">{hw}</ul>
-<h3>Liquidity gauges</h3>{liq_html}</section>
+<ul class="guards">{gl}</ul></section>
 
-{html_positioning(d)}
+<section id="watch"><h2>Watchlist</h2><p class="lede">Each ticker's setup, filtered through the regime. Nothing turns green in a red regime unless the capitulation signal is on. The colored word is the volatility-adjusted trend (bullish, neutral or bearish). Lines show 6 months. {edit}</p>{"".join(wl) or '<p class="muted">Your watchlist is empty.</p>'}</section>
+
+<section id="gauges"><h2>All system gauges</h2><p class="lede">Every gauge behind the dashboard, grouped. Each group shows its color count; tap to open. Color shows the level. The arrow shows the last month&#39;s move, colored by better or worse. Lines show the past year.</p>{"".join(gauge_html)}</section>
 
 <section id="blood"><h2>Blood in the streets</h2><div class="verdict s-{capv[1]}"><b>{nc} of 5</b> {E(capv[0])}</div>
 <p class="lede">Washout signals that marked past bottoms. 3+ turns it on and overrides the regime for buying.</p><ul class="chk">{checklist(d["caps"])}</ul></section>
@@ -3349,27 +3440,22 @@ def render(d):
 <section id="fed"><h2>Fed policy error</h2><div class="verdict s-{TONE[fl["st"]]}">{E(fed_verdict)}</div>
 <p class="lede">Is the Fed tightening into weakness? The bond market and early-warning data, not the headlines.</p><ul class="frows">{fed_rows}</ul></section>
 
+<section id="recession"><h2>Recession watch</h2><div class="verdict s-{rw_tone}"><b>{nrw} of 8 lit</b> &middot; {E(rw_word)} <span class="arr {rw_cls}">{rw_trend}</span></div>
+<p class="lede">The classic leading signals. One alone means little; watch for clusters and acceleration. Crisis lights measure financial stress; this measures recession risk. 2022 had stress without a recession.</p>
+<ul class="rwl">{rw_items}</ul></section>
+
 <section id="jobs"><h2>Jobs and layoffs</h2><div class="verdict s-{jverd_tone}">{jverd}</div>
 <p class="lede">Is the job market cracking? Weekly and daily lines show the last 3 months; monthly ones show a year. Tap any row for details.</p>{djc_html}{wc_html}{jb_rows}</section>
 
 <section id="main"><h2>Main Street</h2><div class="verdict s-{'red' if ms_counts[R] >= 4 else 'yellow' if ms_counts[R] + ms_counts[Y] >= 4 else 'green'}"><b>{ms_counts[R]} red &middot; {ms_counts[Y]} yellow &middot; {ms_counts[G]} green</b> while SPY is {pct(off)} from its high</div>
 <p class="lede">The bottom of the K: wealth, essential costs, sentiment and credit for ordinary households and the lenders exposed to them. Tap any row for details.</p>{ms_rows}</section>
 
+<section id="odds"><h2>Market odds</h2><p class="lede">What real-money prediction markets expect. Context only: these don't set the regime, and thin markets can be noisy.</p>{odds_html or '<p class="muted">Prediction-market data unavailable this hour.</p>'}</section>
+
+{html_positioning(d)}
+
 <section id="buildup"><h2>Build-up risk</h2><div class="verdict s-{bu_tone}"><b>{"Excesses building" if bu_tone=="red" else "Some heat" if bu_tone=="yellow" else "No major excesses"}</b> &middot; a 2-3 year horizon, not timing</div>
 <p class="lede">Slow-moving vulnerability. Red-zone checks rank 3-year credit growth and asset returns against history. These don't set the regime.</p>{bu_rows}</section>
-
-<section id="duel"><h2>Dale vs. Karsan</h2>
-<div class="tug"><span class="tl">Dale {nd}</span><div class="tbar"><i style="width:{dpct}%"></i></div><span class="tr">{nk} Karsan</span></div>
-<p class="tugv"><b>{lead}</b> <span class="muted">({nu} undecided)</span></p>
-<p class="lede"><b>Dale:</b> no recession; risk-off now; a correction, not a crash. <b>Karsan:</b> crisis Jan-Mar 2027, S&amp;P down 25-40%, 10-yr 5.5-6%, then the Fed prints.</p>
-<ul class="chk duel">{duel}</ul><p class="muted fine">Theses as of Nov 19, 2026. Tests are my framing of their calls.</p></section>
-
-<section id="hard"><h2>Hard assets and crypto</h2><p class="lede">Tiles: green = uptrend, yellow = mixed, red = downtrend and still falling. Gold and silver are front-month futures.</p>
-<div class="tiles">{hard}</div><p class="ratios">{ratios}</p></section>
-
-<section id="gauges"><h2>All system gauges</h2><p class="lede">Color shows the level. The arrow shows the last month's move, colored by better or worse. Lines show the past year.</p>{"".join(gauge_html)}</section>
-
-<section id="watch"><h2>Watchlist</h2><p class="lede">Each ticker's setup, filtered through the regime. Nothing turns green in a red regime unless the capitulation signal is on. The colored word is the volatility-adjusted trend (bullish, neutral or bearish). Lines show 6 months. {edit}</p>{"".join(wl) or '<p class="muted">Your watchlist is empty.</p>'}</section>
 
 {html_track(d)}
 
@@ -3380,9 +3466,9 @@ def render(d):
 <script>{{const el=document.getElementById('upd');const t=new Date(el.dataset.t);const m=Math.round((Date.now()-t)/60000);
 el.textContent='Updated '+(m<1?'just now':m<60?m+' min ago':m<1440?Math.round(m/60)+' hr ago':Math.round(m/1440)+' days ago');
 if(m>180)document.getElementById('stale').style.display='block';}}
-function openT(id){{const el=document.getElementById(id);if(el&&el.tagName==='DETAILS')el.open=true;}}
+function openT(id){{const el=document.getElementById(id);if(!el)return;let p=el;while(p){{if(p.tagName==='DETAILS')p.open=true;p=p.parentElement;}}}}
 document.addEventListener('click',e=>{{const a=e.target.closest('a[href^="#"]');if(a)openT(a.getAttribute('href').slice(1));}});
-if(location.hash)openT(location.hash.slice(1));</script>'''
+if(location.hash){{openT(location.hash.slice(1));const t=document.getElementById(location.hash.slice(1));if(t)setTimeout(()=>t.scrollIntoView(),50);}}</script>'''
     dot = {"GREEN": "\U0001F7E2", "YELLOW": "\U0001F7E1", "RED": "\U0001F534"}.get(reg, "\u26AA")
     head = HEAD.replace("%%TITLE%%", f"{dot} {reg} \xb7 System Health").replace("%%FAVICON%%", f"favicon-{tone}.png").replace("</style></head><body>", ADDON_CSS + "</style></head><body>")
     return head + body.replace("%%CHANGES_JS%%", CHANGES_JS) + "\n</body></html>"
@@ -3496,7 +3582,6 @@ h1,h2,h3{font-family:'Inter Tight',Inter,sans-serif;margin:0}
 /* status fills, one rule everywhere */
 .s-green{--c:var(--g);--cb:var(--gbg)}.s-yellow{--c:var(--y);--cb:var(--ybg)}.s-red{--c:var(--r);--cb:var(--rbg)}.s-grey{--c:var(--n);--cb:var(--nbg)}
 .pill{display:inline-block;border-radius:8px;padding:5px 9px;font-weight:700;background:var(--cb);color:var(--c);white-space:nowrap;font-variant-numeric:tabular-nums;text-align:center}
-.p-dale{background:var(--daleb);color:var(--dale)}.p-kar{background:var(--karb);color:var(--kar)}
 .arr{font-size:12px;font-weight:600;white-space:nowrap}.arr.worse,.t-worse{color:var(--r)}.arr.better,.t-better{color:var(--g)}.arr.flat,.t-flat{color:var(--mut)}
 /* banner */
 .banner{padding:calc(env(safe-area-inset-top) + 18px) 0 20px;color:#fff;background:#3b4148}
@@ -3544,7 +3629,6 @@ h3{font-size:14px;color:var(--mut);font-weight:600;margin:16px 0 4px}
 .chk small{display:block;color:var(--mut);font-size:13px}
 .dot{width:12px;height:12px;border-radius:50%;border:2px solid var(--n)}.hit .dot{background:var(--g);border-color:var(--g)}
 .yn{font-weight:700;font-size:14px;color:var(--mut)}.hit .yn{color:var(--g)}
-.chk.duel li{grid-template-columns:minmax(0,1fr) auto}.chk.duel .pill{min-width:92px;font-size:13px}
 .chk small.dk{display:flex;flex-direction:column;font-size:12px;margin-top:2px}
 /* fed rows */
 .frows{list-style:none;padding:0;margin:0}
@@ -3560,6 +3644,11 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 .mv .arr{white-space:normal;text-align:right;line-height:1.25}
 .mv .pill{font-size:15px}
 .mrow p{margin:0 0 8px;font-size:14px}
+.gcat{border-top:1px solid var(--line)}.gcat:last-of-type{border-bottom:1px solid var(--line)}
+.gcat>summary{display:grid;grid-template-columns:5px minmax(0,1fr) auto 14px;gap:10px;align-items:center;padding:12px 0;min-height:48px}
+.gcat>summary b{font-size:16px;font-weight:700}.gcat>summary::after{content:"\\25BE";color:var(--mut);font-size:13px;transition:transform .15s}
+.gcat[open]>summary::after{transform:rotate(180deg)}.gcat .mrow{margin-left:14px}
+.gcs{display:flex;gap:5px}.gc{min-width:26px;text-align:center;border-radius:7px;padding:3px 7px;font-weight:700;font-size:13px;background:var(--cb);color:var(--c)}
 .spark{display:block}.spark polyline{fill:none;stroke:var(--mut);stroke-width:1.5;vector-effect:non-scaling-stroke;opacity:.8}.spark circle{fill:var(--ink)}
 .spark.g{width:64px;height:28px}
 /* tiles */
@@ -3571,11 +3660,6 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 .tc{display:flex;gap:10px;flex-wrap:wrap;font-size:13px;font-weight:600}.tc i{font-style:normal;font-weight:400;color:var(--mut)}
 .tf{font-size:12px;color:var(--mut)}
 .ratios{font-size:13px;margin:12px 0 4px}
-/* duel */
-.tug{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;font-weight:700;font-family:'Inter Tight',sans-serif}
-.tl{color:var(--dale)}.tr{color:var(--kar)}
-.tbar{height:14px;border-radius:7px;background:var(--kar);overflow:hidden}.tbar i{display:block;height:100%;background:var(--dale);border-right:2px solid var(--bg)}
-.tugv{margin:8px 0 6px;font-size:15px}
 .fine{font-size:12px;margin:8px 0 12px}
 /* what changed */
 /* bottom line briefing */
@@ -3669,7 +3753,7 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 .djc{background:var(--card);border-radius:14px;padding:12px;margin:0 0 6px}
 .djh{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;font-size:15px}
 .bars{width:100%;height:auto;display:block}
-.bars .fb{fill:var(--ink);opacity:.72}.bars .pb{fill:var(--ink);opacity:.25}
+.bars .fb{fill:var(--ink);opacity:.72}.bars .pb{fill:var(--ink);opacity:.25}.bars .gb{fill:none;stroke:var(--mut);stroke-width:1;stroke-dasharray:2 2}
 .bars .avg{stroke:var(--r);stroke-width:1.5;stroke-dasharray:4 3}
 .bars .ax{font-size:10px;fill:var(--mut)}
 .djs{font-size:13.5px;margin:8px 0 2px}.djc a{color:inherit}
