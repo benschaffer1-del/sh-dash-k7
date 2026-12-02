@@ -460,7 +460,7 @@ MOCK_BASE = {
     "ECBASSETSW": 6.2e6, "DEXUSEU": 1.15, "JPNASSETS": 7.4e6, "THREEFYTP10": 0.95, "USALOLITOAASTSAM": 100.96,
     "NOCDFSA066MSFRBPHI": -0.4, "NOCDINA066MNFRBNY": 9.9, "PERMIT": 1295.0, "SUBLPDRCSN": 8.8, "STDSAUTO": -2.1,
     "NFCIRISK": -0.53, "NCBEILQ027S": 8.3e7,
-    "WSHOBL": 580660.0, "WSHOSHO": 6.47e6, "WLCFLL": 9284.0, "WORAL": 1.0, "SWPT": 146.0, "RPONTSYD": 8.2,
+    "WSHOBL": 580660.0, "WSHOSHO": 6.47e6, "WLCFLL": 9284.0, "WORAL": 1.0, "SWPT": 146.0, "RPONTSYD": 8.2, "RPONTTLD": 9.5, "RPONMBSD": 1.0,
     "SOFR99": 4.58, "TASACBW027SBOG": 4827.0, "T5YIFR": 2.13, "IOER": 0.5, "INDPRO": 103.5, "RRSFS": 228000.0,
     "PAYEMS": 160500.0, "W875RX1": 17400.0}
 MOCK_STEP = {"WALCL": 7, "ICSA": 7, "CCSA": 7, "NFCI": 7, "STLFSI4": 7, "DRCCLACBS": 91, "DRTSCILM": 91,
@@ -1124,7 +1124,7 @@ def mean_of(xs):
 
 # ---- unit handling for Fed balance-sheet series: divide by this to get $ billions (checked against FRED, Dec 2026)
 TO_B = {"WALCL": 1e3, "WTREGEN": 1e3, "WSHOBL": 1e3, "WSHOSHO": 1e3, "WLCFLL": 1e3, "WORAL": 1e3, "SWPT": 1e3,
-        "WRESBAL": 1e3, "RRPONTSYD": 1.0, "RPONTSYD": 1.0, "TASACBW027SBOG": 1.0}
+        "WRESBAL": 1e3, "RRPONTSYD": 1.0, "RPONTSYD": 1.0, "RPONTTLD": 1.0, "RPONMBSD": 1.0, "TASACBW027SBOG": 1.0}
 
 def lvl_b(S, sid, t):
     v = at(S.get(sid) or [], t)
@@ -1428,7 +1428,7 @@ DIALS = [
         ("SOFR vs the Fed's reserve rate", lambda c, t: _sofr_gap(c, t, "SOFR"), 0, 5, 25, "bp", "FRED", "Above 0 means cash is getting scarce."),
         ("Top 1% of repo trades vs reserve rate", lambda c, t: _sofr_gap(c, t, "SOFR99"), 5, 25, 75, "bp", "FRED (SOFR 99th pct)", "Catches spikes the average hides."),
         ("Commercial paper spread", lambda c, t: at(c["S"].get("X:CP") or [], t), 10, 60, 120, "bp0", "FRED", ""),
-        ("Fed repo facility use, 5-day avg", lambda c, t: mean_recent(c["S"].get("RPONTSYD") or [], t), 0, 25, 75, "B", "FRED", "Banks borrowing cash from the Fed's standing repo window.")]),
+        ("Fed repo window use, 5-day avg", lambda c, t: mean_recent(c["S"].get("RPONTTLD") or c["S"].get("RPONTSYD") or [], t), 0, 25, 75, "B", "FRED (NY Fed)", "Banks borrowing cash from the Fed's standing repo window, all collateral types. Some use around month-end is routine.")]),
     ("ai", "AI debt", [
         ("Nvidia", lambda c, t: dd_at(c["P"], "NVDA", t), -10, -40, -60, "off", "Yahoo", ""),
         ("Semiconductors (SMH)", lambda c, t: dd_at(c["P"], "SMH", t), -10, -35, -50, "off", "Yahoo", ""),
@@ -1500,7 +1500,13 @@ def trigger_dials(ctx):
         if top:
             past = top["s"] >= 70
             near = f'{top["name"]} {fmt_in(top["v"], top["unit"])}' + (f', past its {fmt_red(top["red"], top["unit"])} red line' if past else f'; red line is {fmt_red(top["red"], top["unit"])}')
-        dials.append(dict(key=key, name=name, s=s, s0=s0, rows=rows, near=near, tag=funding_window(TODAY) if key == "funding" else ""))
+        tag = ""
+        if key == "funding":
+            tag = funding_window(TODAY)
+            sr = srf_read(ctx["S"], TODAY)
+            if not tag and sr and sr["calendar"] and sr["pk"] >= 15: tag = "Repo-window use so far is month-end borrowing"
+            if sr and sr["hot"]: tag = "Repo-window use outside month-end"
+        dials.append(dict(key=key, name=name, s=s, s0=s0, rows=rows, near=near, tag=tag))
     valid = [d_ for d_ in dials if num(d_["s"])]
     valid.sort(key=lambda d_: -d_["s"])
     dials = valid + [d_ for d_ in dials if not num(d_["s"])]
@@ -1530,6 +1536,30 @@ def ball_state(m13, m6):
     if m13 < 0.01: return "Holding"
     return "Reinflating"
 
+def month_turn(d):
+    """Last 4 and first 2 calendar days of a month: settlement days when some repo-window use is routine."""
+    end = ((d.replace(day=28) + days(4)).replace(day=1) - days(1)).day
+    return d.day >= end - 3 or d.day <= 2
+
+def srf_read(S, t):
+    """Daily use of the Fed's standing repo window (all collateral). FRED's weekly balance-sheet repo line is a
+    Wednesday snapshot, so overnight borrowing repaid before Wednesday never shows there."""
+    src = "RPONTTLD" if S.get("RPONTTLD") else "RPONTSYD"
+    rp = [(d, v) for d, v in (S.get(src) or []) if d <= t and num(v)]
+    if not rp: return None
+    last5 = rp[-5:]
+    pk_d, pk = max(last5, key=lambda x: x[1])
+    yr = [x for x in rp if x[0].year == rp[-1][0].year]
+    ym_d, ym = max(yr, key=lambda x: x[1])
+    mbs = dict(S.get("RPONMBSD") or []).get(pk_d)
+    off = [v for d, v in last5 if not month_turn(d)]
+    big = [d for d, v in last5 if v >= 5]
+    r = dict(last=rp[-1][1], last_d=rp[-1][0], avg5=sum(v for _, v in last5) / len(last5), pk=pk, pk_d=pk_d, ym=ym, ym_d=ym_d,
+             mbs=(mbs / pk if num(mbs) and pk > 0 else None), off_max=max(off) if off else 0.0,
+             calendar=bool(big) and all(month_turn(d) for d in big), all_collateral=(src == "RPONTTLD"))
+    r["hot"] = r["off_max"] >= 15 or r["avg5"] >= 30
+    return r
+
 def balloon(S, us_liq, g_liq, bills, stable, fp):
     t = TODAY
     ch = lambda sid: chg_b(S, sid, t)
@@ -1551,13 +1581,21 @@ def balloon(S, us_liq, g_liq, bills, stable, fp):
     banks = ch("TASACBW027SBOG")
     stab = (at(stable, t) - at(stable, t - days(91))) if num(at(stable, t), at(stable, t - days(91))) else None
     emer_lvl = (lvl_b(S, "WLCFLL", t) or 0) + (lvl_b(S, "WORAL", t) or 0)
+    srf = srf_read(S, t)
+    srf_txt = ""
+    if srf:
+        srf_txt = (f" Daily repo window: ${srf['last']:.1f}B on {srf['last_d'].strftime('%b %-d')}, 5-day average ${srf['avg5']:.0f}B"
+                   + (f", peak ${srf['pk']:.1f}B on {srf['pk_d'].strftime('%b %-d')}" + (f" ({srf['mbs']:.0%} against mortgage bonds)" if num(srf['mbs']) else "")
+                      if srf['pk'] >= 5 and srf['pk_d'] != srf['last_d'] else "")
+                   + (f"; biggest day of {srf['ym_d'].year}: ${srf['ym']:.1f}B on {srf['ym_d'].strftime('%b %-d')}" if srf['ym'] >= 5 else "") + "."
+                   + (" Heavy use outside month-end: banks need cash." if srf["hot"] else " Mostly month-end borrowing so far; it matters if it continues after the 2nd." if srf["calendar"] and srf["pk"] >= 15 else ""))
     swap_lvl = lvl_b(S, "SWPT", t)
     # (num, key, name, what it is, flow $B, stealth, group, shut threshold $B)
     N_ = [(1, "runoff", "Fed balance sheet (QT and runoff)", "Everything the Fed holds except the stealth lines below. Negative means bonds maturing without replacement.", runoff, False, "o", 10),
           (2, "tga", "Treasury cash account (TGA)", "Treasury spending down its cash adds money; refilling it drains.", tga, False, "o", 10),
           (3, "rrp", "Reverse repo", "Money-fund cash parked at the Fed. Draining it adds liquidity." + (" Nearly empty now." if num(rrp_lvl) and rrp_lvl < 50 else ""), rrp, False, "o", 10),
           (4, "bills", "Fed bill buying", "Called “reserve management,” not QE. Same effect on reserves.", tbill, True, "s", 10),
-          (5, "emer", "Emergency lending", "Fed loans and repo on its balance sheet" + (f", now ${emer_lvl:.0f}B" if num(emer_lvl) else "") + ". A spike means banks need cash.", emer, True, "s", 2),
+          (5, "emer", "Emergency lending", "Fed loans and repo on its balance sheet" + (f", now ${emer_lvl:.0f}B" if num(emer_lvl) else "") + " (Wednesday snapshot). A spike means banks need cash." + srf_txt, emer, True, "s", 2),
           (6, "swaps", "Dollar swap lines", "Dollars lent to foreign central banks" + (f", now ${swap_lvl:.1f}B" if num(swap_lvl) else "") + ". Opens in a global dollar squeeze.", swaps, True, "s", 2),
           (7, "tbills", "More bills, fewer bonds", "Treasury shifting borrowing to short bills leaves less duration for markets to absorb. Shown as the dollars moved into bills over 3 months; counts as stealth support above $100B.", tb, True, "s", 25),
           (8, "banks", "Banks buying Treasuries", "Looser capital rules let banks soak up government bonds.", banks, True, "s", 10),
@@ -1577,14 +1615,15 @@ def balloon(S, us_liq, g_liq, bills, stable, fp):
     state0 = ball_state(momentum(lq, MONTH_AGO, 91), momentum(lq, MONTH_AGO, 42))
     official_easing = num(fp.get("hike")) and fp["hike"] <= -0.2
     stealth_hits = [x for x in noz if x["stealth"] and num(x["flow"]) and x["flow"] >= (100 if x["key"] == "tbills" else 25)]
-    if num(emer_lvl) and emer_lvl >= 10 and not any(x["key"] == "emer" for x in stealth_hits): stealth_hits.append(next(x for x in noz if x["key"] == "emer"))
+    if ((num(emer_lvl) and emer_lvl >= 10) or (srf and srf["hot"])) and not any(x["key"] == "emer" for x in stealth_hits):
+        stealth_hits.append(next(x for x in noz if x["key"] == "emer"))
     if num(swap_lvl) and swap_lvl >= 5 and not any(x["key"] == "swaps" for x in stealth_hits): stealth_hits.append(next(x for x in noz if x["key"] == "swaps"))
     stealth_total = sum(x["flow"] for x in noz if x["stealth"] and num(x["flow"]) and x["flow"] > 0)
     stealth_on = bool(stealth_hits) and not official_easing
     cnt = {k: sum(1 for x in noz if x["st"] == k) for k in ("leak", "feed", "shut")}
     return dict(noz=noz, state=state, state0=state0, m13=m13, m6=m6, level=last(lq)[1] if lq else None, global_=lq is g_liq,
                 us_d=us_d, g_d=g_d, foreign=foreign, cnt=cnt, stealth_on=stealth_on, stealth_hits=[x["name"] for x in stealth_hits],
-                stealth_total=stealth_total, official_easing=official_easing, us_m13=momentum(us_liq, t, 91))
+                stealth_total=stealth_total, official_easing=official_easing, us_m13=momentum(us_liq, t, 91), srf=srf)
 
 def facility_scan(S):
     """Anything new on the Fed's weekly balance sheet? Returns (available, flags[(date, text)])."""
@@ -1831,7 +1870,7 @@ def stale_limit(src, name, S):
 FEED_NAMES = {"DTWEXBGS": "Broad dollar index", "DGS10": "10-yr Treasury yield", "BAMLH0A0HYM2": "Junk bond spread",
               "BAMLH0A3HYC": "CCC bond spread", "SOFR": "SOFR repo rate", "IORB": "Fed reserve rate (IORB)", "DFF": "Fed funds rate",
               "IRLTLT01JPM156N": "Japan 10-yr yield", "WALCL": "Fed balance sheet", "WTREGEN": "Treasury cash account",
-              "RRPONTSYD": "Reverse repo", "RIFSPPFAAD90NB": "Commercial paper rate", "DTB3": "3-month T-bill rate",
+              "RRPONTSYD": "Reverse repo", "RPONTTLD": "Fed repo window, all collateral", "RPONMBSD": "Fed repo window, mortgage collateral", "RPONTSYD": "Fed repo window, Treasury collateral", "RIFSPPFAAD90NB": "Commercial paper rate", "DTB3": "3-month T-bill rate",
               "JPY=X": "Yen", "SPY": "S&P 500 ETF", "WSHOBL": "Fed bill holdings", "SOFR99": "SOFR 99th percentile",
               "T5YIFR": "5y5y inflation expectations", "TASACBW027SBOG": "Bank Treasury holdings", "CPIAUCSL": "CPI"}
 
@@ -2171,7 +2210,7 @@ def html_ball(d):
 <h3>Net airflow, last 13 weeks</h3>{flows}<p class="muted fine">{net}</p>
 <h3>Where the ball is</h3><div class="ladder">{ladder}</div><p class="muted fine">{E(BALL_NEXT.get(b["state"], ""))}</p>
 <div class="stl"><div class="sh"><b>Stealth liquidity detector</b><span class="{"onp" if b["stealth_on"] else "offp"}">{"ON" if b["stealth_on"] else "OFF"}</span></div>{st_p}
-<small>Turns on when the Fed isn&#39;t cutting and a stealth nozzle adds $25B+ in 13 weeks ($100B+ for the bill shift), emergency lending tops $10B, or swap lines pass $5B.</small>
+<small>Turns on when the Fed isn&#39;t cutting and a stealth nozzle adds $25B+ in 13 weeks ($100B+ for the bill shift), emergency lending tops $10B, the daily repo window tops $15B outside month-end (or averages $30B over 5 days), or swap lines pass $5B.</small>
 <div class="scan"><div><b style="font-size:14px">New-facility scan</b><small>{E(scan[1])} Any new emergency program has to show up on this balance sheet, the way the 2023 bank rescue (BTFP) did.</small></div>{scan[0]}</div></div>
 {"".join(rows)}<p class="muted fine">Flows are 13-week changes. Sources: Fed H.4.1 and H.8 via FRED, Treasury Fiscal Data, ECB and Bank of Japan via FRED, DefiLlama for stablecoins.</p>'''
 
@@ -2329,7 +2368,7 @@ def html_health(d):
 
 # =========================================================================== build
 
-NEW_IDS = ["WSHOBL", "WSHOSHO", "WLCFLL", "WORAL", "SWPT", "RPONTSYD", "SOFR99", "TASACBW027SBOG", "T5YIFR"]
+NEW_IDS = ["WSHOBL", "WSHOSHO", "WLCFLL", "WORAL", "SWPT", "RPONTSYD", "RPONTTLD", "RPONMBSD", "SOFR99", "TASACBW027SBOG", "T5YIFR"]
 FRED_IDS = sorted(({g[2] for g in GAUGES} | {"IORB", "FGRECPT", "DFF", "WALCL", "DGS2", "DEXJPUS", "IRLTLT01JPM156N",
     "WFRBST01134", "WFRBSB50215", "LNS14000036", "CES6054150001", "USINFO", "TEMPHELPS", "JTSQUR",
     "CUSR0000SAF11", "CUSR0000SAH1", "CUSR0000SEHF01", "CUSR0000SAS4", "AHETPI", "UMCSENT", "DRCRELEXFACBS", "BAMLH0A3HYC",
@@ -2690,6 +2729,10 @@ def find_alerts(prev, now):
         on = bool(now.get("stealth"))
         A.append((f"stealth-{on}", 4 if on else 3, "Stealth liquidity detected" if on else "Stealth liquidity has stopped",
                   "Quiet Fed or Treasury support is adding air to the ball." if on else "The quiet support nozzles have closed."))
+    if now.get("srf") and "srf" in prev and not prev.get("srf"):
+        A.append(("srf-hot", 4, "Banks are leaning on the Fed's repo window",
+                  "Daily borrowing from the Fed's standing repo window is running heavy outside month-end. That's banks short of cash, "
+                  "the stress that pushed the Fed to end QT in 2025. Check the funding dial and nozzle 5."))
     if now.get("facility") and "facility" in prev and not prev.get("facility"):
         A.append(("facility", 5, "Fed balance sheet: something new", "A line outside securities, loans, repo and swaps moved $10B+ in a week. A new facility?"))
     if prev.get("mreg") and now.get("mreg") and prev["mreg"] != now["mreg"]:
@@ -2770,6 +2813,7 @@ def make_snapshot(d):
         "dials": {x["name"]: round(x["s"], 1) for x in (d.get("trig") or {}).get("dials", []) if num(x["s"])},
         "trig": (d.get("trig") or {}).get("status"), "nred": (d.get("trig") or {}).get("nred"), "nconv": (d.get("trig") or {}).get("nconv"),
         "ball": (d.get("ball") or {}).get("state"), "stealth": (d.get("ball") or {}).get("stealth_on"),
+        "srf": bool(((d.get("ball") or {}).get("srf") or {}).get("hot")),
         "facility": bool((d.get("facility") or (False, []))[1]),
         "mreg": (d.get("mvote") or {}).get("regime"), "dreg": (d.get("grid") or {}).get("regime"),
         "kiss": [round(d["kiss"]["stocks"]), round(d["kiss"]["dfn"]), round(d["kiss"]["btc"]), round(d["kiss"]["cash"]), d["kiss"]["def_name"]] if d.get("kiss") else None,
