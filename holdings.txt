@@ -1,16 +1,73 @@
 # Your holdings, as percentage weights. Used by "Your portfolio vs these targets".
 # This page is public to anyone with the link, so use weights only, never dollar amounts.
 #
-# One holding per line: TICKER WEIGHT [bucket]
+# One holding per line: TICKER WEIGHT category
 # Weights don't need to add up to 100; they're scaled.
-# Common tickers are sorted into buckets for you. Add a bucket at the end to override:
-#   stocks, gold (silver counts here), bonds, crypto, cash, other
+# Each category rolls up into a KISS bucket:
+#   stocks: us-stocks, us-bets, intl-stocks, em-stocks, reits
+#   bonds:  treasuries, tips, core-bonds, corp-bonds, short-bonds, junk-bonds
+#   cash:   cash    crypto: bitcoin    gold: gold    other: commodities, alts
+# Physical metal example: GOLD-PHYSICAL 5 gold
 #
-# Examples. Delete the # at the start of a line to use it:
-# VT 35
-# MAGS 3
-# GLD 10
-# GOLD-PHYSICAL 8 gold
-# SILVER-PHYSICAL 2 silver
-# IBIT 6
-# SPAXX 30
+# Weights as of Dec 2, 2026 (Fidelity positions download).
+
+# US stocks, broad
+FSAKX       23.63  us-stocks
+RSP          1.36  us-stocks
+FSKAX        0.40  us-stocks
+FGIKX        0.32  us-stocks
+
+# US sector and single-stock bets
+SMH          0.64  us-bets
+MAGS         0.63  us-bets
+SPCX         0.63  us-bets
+CEG          0.58  us-bets
+XLV          0.55  us-bets
+VST          0.34  us-bets
+VRT          0.32  us-bets
+
+# Foreign developed stocks
+FILFX        6.47  intl-stocks
+FSCJX        0.96  intl-stocks
+FSPSX        0.23  intl-stocks
+
+# Emerging-market stocks
+FSAMX        3.38  em-stocks
+
+# Real estate (REITs)
+CSRSX        0.16  reits
+
+# US Treasuries (individual notes 2028-2036 + long Treasury fund)
+UST-NOTES    1.41  treasuries
+FBLTX        0.84  treasuries
+
+# TIPS
+FSPWX        1.52  tips
+
+# Core bond fund (mix of Treasuries, mortgages, corporates)
+FPCIX        7.36  core-bonds
+
+# Investment-grade corporate notes (38 bonds, 2027-2032)
+CORP-BONDS   4.91  corp-bonds
+
+# Short-term bond funds (not cash: they can lose value)
+FAUDX        1.99  short-bonds
+FLTGX        0.90  short-bonds
+
+# High-yield bonds
+FPIOX        0.20  junk-bonds
+
+# Cash: money market funds only
+SPAXX       18.89  cash
+FDRXX       13.70  cash
+FZFXX        4.67  cash   # cash in the individual (non-retirement) account; delete to leave it out
+FNSXX        0.64  cash
+
+# Bitcoin
+IBIT         1.35  bitcoin
+
+# Commodities (oil, metals futures)
+FIFGX        0.38  commodities
+
+# Alternatives (hedge-fund-style multi-strategy)
+FSLTX        0.62  alts

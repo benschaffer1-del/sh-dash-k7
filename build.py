@@ -1798,8 +1798,20 @@ B_GOLD = {"GLD", "GLDM", "IAU", "IAUM", "SGOL", "AAAU", "BAR", "OUNZ", "PHYS", "
 B_BTC = {"IBIT", "FBTC", "BITB", "ARKB", "GBTC", "BTC", "BTC-USD", "BTCO", "HODL", "BRRR", "EZBC", "MSTR",
          "ETH", "ETH-USD", "ETHA", "FETH", "SOL", "SOL-USD", "SUI", "TAO", "AVAX", "CRYPTO"}
 B_BOND = {"TLT", "IEF", "AGG", "BND", "SHY", "TIP", "SCHP", "VGIT", "GOVT", "FXNAX", "VGLT", "EDV", "ZROZ", "SCHZ", "VTIP", "STIP"}
-B_CASH = {"SPAXX", "FDRXX", "FZFXX", "SPRXX", "USFR", "SGOV", "BIL", "SHV", "TFLO", "CASH", "MMF", "VMFXX", "SWVXX"}
+B_CASH = {"SPAXX", "FDRXX", "FZFXX", "SPRXX", "USFR", "SGOV", "BIL", "SHV", "TFLO", "CASH", "MMF", "VMFXX", "SWVXX", "FNSXX", "FZDXX"}
 BUCKETS = ["stocks", "gold", "bonds", "crypto", "cash", "other"]
+# finer categories you can tag a holding with in holdings.txt; each rolls up into one KISS bucket
+CATEGORIES = {
+    "us-stocks": ("US stocks, broad", "stocks"), "us-bets": ("US sector and single-stock bets", "stocks"),
+    "intl-stocks": ("Foreign developed stocks", "stocks"), "em-stocks": ("Emerging-market stocks", "stocks"),
+    "reits": ("Real estate (REITs)", "stocks"),
+    "treasuries": ("US Treasuries", "bonds"), "tips": ("Inflation-protected Treasuries (TIPS)", "bonds"),
+    "core-bonds": ("Core bond funds (mixed)", "bonds"), "corp-bonds": ("Investment-grade corporate bonds", "bonds"),
+    "short-bonds": ("Short-term bond funds", "bonds"), "junk-bonds": ("High-yield bonds", "bonds"),
+    "cash": ("Cash and money market", "cash"), "bitcoin": ("Bitcoin", "crypto"), "crypto": ("Crypto", "crypto"),
+    "gold": ("Gold and silver", "gold"), "commodities": ("Commodities", "other"), "alts": ("Alternatives (hedge-fund style)", "other"),
+    "stocks": ("Stocks", "stocks"), "bonds": ("Bonds", "bonds"), "other": ("Other", "other")}
+SAFE_BONDS = ("treasuries", "tips")
 
 def bucket_of(tk):
     if tk in B_GOLD or tk.startswith(("GOLD", "SILVER")): return "gold"
@@ -1818,12 +1830,20 @@ def portfolio(kz):
         if len(parts) < 2: continue
         tk, w = parts[0].upper(), _fl(parts[1].rstrip("%"))
         if not num(w) or w <= 0: continue
-        b = parts[2].lower() if len(parts) > 2 else bucket_of(tk)
-        b = {"silver": "gold", "bitcoin": "crypto", "btc": "crypto", "bond": "bonds", "stock": "stocks", "equity": "stocks"}.get(b, b)
-        rows.append((tk, w, b if b in BUCKETS else "other"))
+        c = parts[2].lower() if len(parts) > 2 else bucket_of(tk)
+        c = {"silver": "gold", "btc": "bitcoin", "bond": "bonds", "stock": "stocks", "equity": "stocks"}.get(c, c)
+        b = CATEGORIES[c][1] if c in CATEGORIES else "other"
+        rows.append((tk, w, b, c))
     if not rows: return dict(empty=True)
-    tot = sum(w for _, w, _ in rows)
-    mine = {b: sum(w for _, w, bb in rows if bb == b) / tot * 100 for b in BUCKETS}
+    tot = sum(r[1] for r in rows)
+    mine = {b: sum(r[1] for r in rows if r[2] == b) / tot * 100 for b in BUCKETS}
+    cats = []
+    for c in dict.fromkeys(r[3] for r in rows):
+        rs = sorted((r for r in rows if r[3] == c), key=lambda r: -r[1])
+        lab, b = CATEGORIES.get(c, (c.replace("-", " ").capitalize(), "other"))
+        cats.append(dict(c=c, label=lab, b=b, pct=sum(r[1] for r in rs) / tot * 100, tickers=[r[0] for r in rs]))
+    cats.sort(key=lambda x: (BUCKETS.index(x["b"]), -x["pct"]))
+    safe = sum(x["pct"] for x in cats if x["c"] in SAFE_BONDS)
     lines = []
     if kz:
         tgt = {"stocks": kz["stocks"], "gold": kz["dfn"] if kz["def_name"] == "Gold" else 0.0,
@@ -1833,7 +1853,7 @@ def portfolio(kz):
             act = "OK" if abs(dlt) < 5 else ("Trim" if dlt > 0 else "Add")
             lines.append(dict(b=b, mine=mine[b], tgt=tgt[b], d=dlt, act=act))
     off = [x for x in lines if x["act"] != "OK"]
-    return dict(rows=rows, mine=mine, lines=lines, off=off, other=mine["other"])
+    return dict(rows=rows, mine=mine, lines=lines, off=off, other=mine["other"], cats=cats, safe=safe)
 
 # ---- catalyst calendar: the next 14 days of known risk events
 FOMC_DECISIONS = ["2026-12-09", "2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09", "2027-07-28", "2027-09-15", "2027-11-17"]
@@ -2053,6 +2073,7 @@ ADDON_CSS = """
 .pf{width:100%;border-collapse:collapse;font-size:14px;margin:6px 0}
 .pf td,.pf th{padding:7px 4px;border-top:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}
 .pf th:first-child,.pf td:first-child{text-align:left}.pf thead th{font-size:12px;color:var(--mut);font-weight:600;border-top:0}
+.pfc td small{display:block;color:var(--mut);font-size:12px;font-weight:400}.pfc tr.pfg td{font-size:12px;font-weight:700;color:var(--mut);text-transform:uppercase;letter-spacing:.04em;padding-top:12px}
 .pf .Trim{color:var(--r);font-weight:700}.pf .Add{color:var(--g);font-weight:700}.pf .OK{color:var(--mut)}
 /* positioning, calendar, track record, health */
 .posr{display:grid;grid-template-columns:minmax(0,1fr) 64px auto;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
@@ -2357,6 +2378,19 @@ def html_regime(d):
             pfh = f'''<h3>Your portfolio vs these targets</h3><div class="verdict s-{v[0]}">{v[1]}</div>
 <table class="pf"><thead><tr><th>Bucket</th><th>Yours</th><th>Target</th><th>Action</th></tr></thead><tbody>{trs}</tbody></table>
 <p class="muted fine">Silver counts with gold; altcoins count with bitcoin.{other}{edit}</p>'''
+            cats = pf.get("cats") or []
+            if len({x["c"] for x in cats} - set(BUCKETS)) > 0:
+                crow, last_b = "", None
+                for x in cats:
+                    if x["b"] != last_b:
+                        crow += f'<tr class="pfg"><td colspan="2">{E(x["b"].title())} &middot; {pf["mine"][x["b"]]:.0f}%</td></tr>'; last_b = x["b"]
+                    tks = ", ".join(x["tickers"][:6]) + (f' +{len(x["tickers"]) - 6}' if len(x["tickers"]) > 6 else "")
+                    crow += f'<tr><td>{E(x["label"])}<small>{E(tks)}</small></td><td>{x["pct"]:.1f}%</td></tr>'
+                bonds = pf["mine"]["bonds"]
+                note = (f' Of your bonds, {pf["safe"] / bonds * 100:.0f}% are Treasuries or TIPS. The rest is corporate, securitized and mixed bond funds,'
+                        ' which carry credit risk and can fall with stocks in a credit crunch.') if bonds >= 1 else ""
+                pfh += f'''<h3>What&#39;s inside each bucket</h3><table class="pf pfc"><tbody>{crow}</tbody></table>
+<p class="muted fine">From the category tags in holdings.txt.{note}</p>'''
     return f'''<section id="regime"><h2>Regime and sizing</h2><div class="verdict s-{REGIME_TONE.get(reg, "grey")}">{head}</div>
 <p class="lede">{E(REGIME_NOTE.get(reg, ""))} Darius Dale&#39;s four regimes come from whether growth and inflation are speeding up or slowing down. This tracks the data and checks it against what markets are actually doing.</p>
 {quad}{vote}{sizing}{pfh}</section>'''
