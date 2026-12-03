@@ -2025,6 +2025,10 @@ ADDON_CSS = """
 .bhl{fill:#fff;opacity:.6}.bt1{fill:var(--ink)}.bt2{fill:var(--mut)}
 .c-leak{stroke:var(--r)}.c-feed{stroke:var(--g)}.c-shut{stroke:var(--n)}.c-nd{stroke:var(--line)}
 .ncirc{fill:var(--bg)}.ntxt{fill:var(--ink)}
+.chip{fill:var(--bg)}.nf-leak{fill:var(--r)}.nf-feed{fill:var(--g)}.nf-shut{fill:var(--n)}.nf-nd{fill:var(--line)}.nnum{fill:#fff}
+.vt-leak{fill:var(--r)}.vt-feed{fill:var(--g)}.vt-shut,.vt-nd{fill:var(--mut)}.bdiv{stroke:var(--line);stroke-width:1}
+.nlink{cursor:pointer;-webkit-tap-highlight-color:transparent}.hit{stroke:transparent;pointer-events:stroke}.nlink:hover .chip,.nlink:focus .chip{stroke-width:2.8}
+.btap{margin:4px 6px 0;font-size:12px;color:var(--mut);text-align:center}
 .bleg{display:flex;justify-content:center;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--mut);margin-top:4px}
 .bleg span{display:flex;align-items:center;gap:5px}.bleg i{width:14px;height:4px;border-radius:2px;background:var(--c)}
 .flow{display:grid;grid-template-columns:120px minmax(0,1fr) 70px;gap:8px;align-items:center;font-size:13px;margin:6px 0}
@@ -2051,6 +2055,8 @@ ADDON_CSS = """
 .noz b{font-size:14.5px;line-height:1.3}.noz small{display:block;font-size:12px;color:var(--mut);line-height:1.35;margin-top:2px}
 .noz .nv{text-align:right}.noz .nv b{display:block;font-size:14px;color:var(--c);white-space:nowrap;font-variant-numeric:tabular-nums}
 .noz .nv span{font-size:11.5px;color:var(--mut)}
+.noz li{scroll-margin-top:14px}.noz li:target{animation:nozflash 2.6s ease-out}#netflow{scroll-margin-top:14px}
+@keyframes nozflash{0%,45%{background:var(--cb);box-shadow:-8px 0 0 var(--cb),8px 0 0 var(--cb)}100%{background:transparent;box-shadow:none}}
 .stag{font-size:10.5px;font-weight:700;letter-spacing:.04em;color:var(--kar);background:var(--karb);border-radius:5px;padding:1px 5px;margin-left:6px;vertical-align:2px}
 /* regime */
 .quad{background:var(--card);border-radius:14px;padding:10px;margin:0 0 10px}
@@ -2186,11 +2192,28 @@ def html_triggers(d):
 <div class="dials">{"".join(cards)}</div>
 <h3>No market dial for these</h3><ul class="flags">{fl}</ul><p class="muted fine">Manual switches.{edit}</p></section>'''
 
+def net_flows(b):
+    """13-week flows by group and in total, $B: US money (1-6), bond buyers (7-9), foreign central banks (10)."""
+    def grp(keys):
+        v = [z["flow"] for z in b["noz"] if z["key"] in keys and num(z.get("flow"))]
+        return sum(v) if v else None
+    us_n, ab_n, fx_n = (grp(("runoff", "tga", "rrp", "bills", "emer", "swaps")), grp(("tbills", "banks", "stable")), grp(("foreign",)))
+    tot = sum(v for v in (us_n, ab_n, fx_n) if num(v)) if any(num(v) for v in (us_n, ab_n, fx_n)) else None
+    return us_n, ab_n, fx_n, tot
+
+def money_txt(v):
+    """Plain text like +$12B, −$348B, −$1.2T (real minus sign)."""
+    if not num(v): return "n/a"
+    if abs(v) < 0.5: return "$0B"
+    sg = "+" if v > 0 else "−"
+    return f"{sg}${abs(v)/1000:.1f}T" if abs(v) >= 1000 else f"{sg}${abs(v):,.0f}B"
+
 def ball_svg(b):
     noz = b["noz"]
-    cx, cy, rx, ry = 179, 152, 92, 80
+    cx, cy, rx, ry = 0.0, 0.0, 90, 78
     sq = 1.0 if b["state"] in ("Holding", "Reinflating") else 0.93
-    parts = []
+    FS, CW = 12, 7.1            # chip font size and rough width per character
+    parts, boxes = [], []
     for i, z in enumerate(noz):
         a = math.radians(-90 + i * 360 / len(noz))
         ex, ey = cx + rx * math.cos(a), cy + ry * sq * math.sin(a)
@@ -2201,32 +2224,52 @@ def ball_svg(b):
         cls = f"c-{st}"
         mag = abs(z["flow"]) if num(z.get("flow")) else z.get("mag", 0)
         w = 2.5 + min(3.5, (mag or 0) / 100)
+        g = []
         s0, s1 = P_(-2), P_(16)
-        parts.append(f'<line x1="{s0[0]:.1f}" y1="{s0[1]:.1f}" x2="{s1[0]:.1f}" y2="{s1[1]:.1f}" class="{cls}" stroke-width="11"/>')
+        g.append(f'<line x1="{s0[0]:.1f}" y1="{s0[1]:.1f}" x2="{s1[0]:.1f}" y2="{s1[1]:.1f}" class="{cls}" stroke-width="11"/>')
         if st in ("shut", "nd"):
             q = P_(18); a0 = (q[0] + px * 8, q[1] + py * 8); a1 = (q[0] - px * 8, q[1] - py * 8)
-            parts.append(f'<line x1="{a0[0]:.1f}" y1="{a0[1]:.1f}" x2="{a1[0]:.1f}" y2="{a1[1]:.1f}" class="{cls}" stroke-width="3.5" stroke-linecap="round"/>')
+            g.append(f'<line x1="{a0[0]:.1f}" y1="{a0[1]:.1f}" x2="{a1[0]:.1f}" y2="{a1[1]:.1f}" class="{cls}" stroke-width="3.5" stroke-linecap="round"/>')
         else:
             if st == "leak": t_, b_, tip, back = P_(22), P_(40), P_(44), P_(36)
             else: t_, b_, tip, back = P_(44), P_(24), P_(20), P_(28)
             h1 = (back[0] + px * 6, back[1] + py * 6); h2 = (back[0] - px * 6, back[1] - py * 6)
-            parts.append(f'<line x1="{t_[0]:.1f}" y1="{t_[1]:.1f}" x2="{b_[0]:.1f}" y2="{b_[1]:.1f}" class="{cls}" stroke-width="{w:.1f}" stroke-linecap="round"/>'
-                         f'<polyline points="{h1[0]:.1f},{h1[1]:.1f} {tip[0]:.1f},{tip[1]:.1f} {h2[0]:.1f},{h2[1]:.1f}" fill="none" class="{cls}" stroke-width="{max(2.5, w - 0.5):.1f}" stroke-linecap="round" stroke-linejoin="round"/>')
-        q = P_(58)
-        parts.append(f'<circle cx="{q[0]:.1f}" cy="{q[1]:.1f}" r="10.5" class="ncirc {cls}" stroke-width="2"/>'
-                     f'<text x="{q[0]:.1f}" y="{q[1] + 4:.1f}" text-anchor="middle" font-size="11" font-weight="700" class="ntxt">{z["n"]}</text>')
+            g.append(f'<line x1="{t_[0]:.1f}" y1="{t_[1]:.1f}" x2="{b_[0]:.1f}" y2="{b_[1]:.1f}" class="{cls}" stroke-width="{w:.1f}" stroke-linecap="round"/>'
+                     f'<polyline points="{h1[0]:.1f},{h1[1]:.1f} {tip[0]:.1f},{tip[1]:.1f} {h2[0]:.1f},{h2[1]:.1f}" fill="none" class="{cls}" stroke-width="{max(2.5, w - 0.5):.1f}" stroke-linecap="round" stroke-linejoin="round"/>')
+        # chip: nozzle number + how much air is moving through it
+        lab = z["val"].replace(" in 3 mo", "").replace("-", "−") if z["key"] == "usd" else money_txt(z.get("flow"))
+        cw, chh = 25 + len(lab) * CW + 8, 23
+        ext = abs(nx) * cw / 2 + abs(ny) * chh / 2
+        q = P_((30 if st in ("shut", "nd") else 48) + ext)   # shut valves are short, so their chips sit closer
+        x0, y0 = q[0] - cw / 2, q[1] - chh / 2
+        boxes.append((x0, y0, x0 + cw, y0 + chh))
+        g.insert(0, f'<line x1="{s0[0]:.1f}" y1="{s0[1]:.1f}" x2="{q[0]:.1f}" y2="{q[1]:.1f}" class="hit" stroke-width="30"/>')   # fat invisible tap target
+        g.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{cw:.1f}" height="{chh}" rx="11.5" class="chip {cls}" stroke-width="1.6"/>'
+                 f'<circle cx="{x0 + 11.5:.1f}" cy="{q[1]:.1f}" r="8.5" class="nf-{st}"/>'
+                 f'<text x="{x0 + 11.5:.1f}" y="{q[1] + 3.8:.1f}" text-anchor="middle" font-size="10.5" font-weight="800" class="nnum">{z["n"]}</text>'
+                 f'<text x="{x0 + 25:.1f}" y="{q[1] + 4.2:.1f}" font-size="{FS}" font-weight="700" class="vt-{st}">{E(lab)}</text>')
+        word = {"leak": "draining", "feed": "adding", "shut": "shut", "nd": "no data"}[st]
+        parts.append(f'<a href="#noz-{z["n"]}" class="nlink" aria-label="Nozzle {z["n"]}, {E(z["name"])}: {E(lab)}, {word}. Tap for detail.">{"".join(g)}</a>')
     lvl = f'${b["level"]:.1f}T' if num(b["level"]) else "n/a"
     m13 = f'{b["m13"]*100:+.1f}% in 13 wks'.replace("-", "&#8722;") if num(b["m13"]) else ""
     tone = "var(--r)" if num(b["m13"]) and b["m13"] < 0 else "var(--g)"
+    _, _, _, tot = net_flows(b)
+    ttone = "var(--mut)" if not num(tot) else "var(--r)" if tot <= -25 else "var(--g)" if tot >= 25 else "var(--y)"
+    net = (f'<a href="#netflow" class="nlink" aria-label="Net flow, all nozzles: {E(money_txt(tot))} over 13 weeks. Tap for detail.">'
+           f'<line x1="{cx-46}" x2="{cx+46}" y1="{cy+29}" y2="{cy+29}" class="bdiv"/>'
+           f'<text x="{cx}" y="{cy + 43}" text-anchor="middle" font-size="10.5" class="bt2">net flow, all nozzles</text>'
+           f'<text x="{cx}" y="{cy + 59}" text-anchor="middle" font-size="15" font-weight="800" style="fill:{ttone}">{E(money_txt(tot))}</text></a>') if num(tot) else ""
     c = b["cnt"]
-    aria = f'Liquidity ball, {b["state"]}: {c["leak"]} nozzles leaking, {c["feed"]} adding, {c["shut"]} shut'
-    return (f'<svg viewBox="0 0 358 304" class="bsvg" role="img" aria-label="{E(aria)}">'
+    aria = f'Liquidity ball, {b["state"]}: {c["leak"]} nozzles leaking, {c["feed"]} adding, {c["shut"]} shut' + (f', net flow {money_txt(tot)}' if num(tot) else "")
+    mx0 = min(x[0] for x in boxes + [(-rx, -ry, rx, ry)]) - 4; my0 = min(x[1] for x in boxes + [(-rx, -ry, rx, ry)]) - 4
+    mx1 = max(x[2] for x in boxes + [(-rx, -ry, rx, ry)]) + 4; my1 = max(x[3] for x in boxes + [(-rx, -ry, rx, ry)]) + 4
+    return (f'<svg viewBox="{mx0:.0f} {my0:.0f} {mx1 - mx0:.0f} {my1 - my0:.0f}" class="bsvg" role="img" aria-label="{E(aria)}">'
             f'<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry * sq:.1f}" class="bfill" stroke-width="2"/>'
-            f'<ellipse cx="{cx - 38}" cy="{cy - 40}" rx="22" ry="11" class="bhl" transform="rotate(-28 {cx - 38} {cy - 40})"/>'
+            f'<ellipse cx="{cx - 38}" cy="{cy - 44}" rx="22" ry="11" class="bhl" transform="rotate(-28 {cx - 38} {cy - 44})"/>'
             + "".join(parts) +
-            f'<text x="{cx}" y="{cy - 4}" text-anchor="middle" font-size="30" font-weight="800" class="bt1" style="font-family:\'Inter Tight\',Inter,sans-serif">{lvl}</text>'
-            f'<text x="{cx}" y="{cy + 15}" text-anchor="middle" font-size="12" class="bt2">{"global" if b["global_"] else "US"} liquidity</text>'
-            f'<text x="{cx}" y="{cy + 33}" text-anchor="middle" font-size="13" font-weight="700" style="fill:{tone}">{m13}</text></svg>')
+            f'<text x="{cx}" y="{cy - 17}" text-anchor="middle" font-size="28" font-weight="800" class="bt1" style="font-family:\'Inter Tight\',Inter,sans-serif">{lvl}</text>'
+            f'<text x="{cx}" y="{cy + 0}" text-anchor="middle" font-size="11" class="bt2">{"global" if b["global_"] else "US"} liquidity</text>'
+            f'<text x="{cx}" y="{cy + 17}" text-anchor="middle" font-size="12" font-weight="700" style="fill:{tone}">{m13}</text>{net}</svg>')
 
 def ball_move(b):
     if b["state"] not in BALL_LADDER or b["state0"] not in BALL_LADDER: return "flat"
@@ -2247,12 +2290,7 @@ def html_ball(d):
         frac = min(1.0, abs(v) / 600)
         pos = "left:50%" if v >= 0 else "right:50%"
         return f'<div class="flow s-{tone}"><span>{label}</span><div class="ftrack"><i style="{pos};width:{frac*50:.1f}%"></i><u></u></div><b>{"+" if v > 0 else "&#8722;" if v < 0 else ""}${abs(v):,.0f}B</b></div>'
-    def grp_sum(keys):
-        v = [z["flow"] for z in b["noz"] if z["key"] in keys and num(z.get("flow"))]
-        return sum(v) if v else None
-    us_n, ab_n, fx_n = (grp_sum(("runoff", "tga", "rrp", "bills", "emer", "swaps")), grp_sum(("tbills", "banks", "stable")),
-                        grp_sum(("foreign",)))
-    tot = sum(v for v in (us_n, ab_n, fx_n) if num(v)) if any(num(v) for v in (us_n, ab_n, fx_n)) else None
+    us_n, ab_n, fx_n, tot = net_flows(b)
     missing = [str(z["n"]) for z in b["noz"] if z["n"] <= 10 and not num(z.get("flow"))]
     sgn = lambda v: "green" if v >= 0 else "red"
     flows = (flow("US money, 1&#8211;6", us_n, sgn(us_n or 0)) + flow("Foreign central banks, 10", fx_n, sgn(fx_n or 0))
@@ -2278,14 +2316,15 @@ def html_ball(d):
     else: scan = ('<span class="pill s-green">Clear</span>', "Nothing unusual on the Fed's weekly balance sheet in the last 4 weeks.")
     rows = []
     for grp, title in [("o", "Official: Fed and Treasury"), ("s", "Stealth nozzles"), ("g", "Global")]:
-        items = "".join(f'''<li class="s-{"red" if z["st"] == "leak" else "green" if z["st"] == "feed" else "grey"}"><span class="nn">{z["n"]}</span>
+        items = "".join(f'''<li id="noz-{z["n"]}" class="s-{"red" if z["st"] == "leak" else "green" if z["st"] == "feed" else "grey"}"><span class="nn">{z["n"]}</span>
 <div><b>{E(z["name"])}{'<span class="stag">STEALTH</span>' if z["stealth"] else ""}</b><small>{E(z["desc"])}</small></div>
 <div class="nv"><b>{z["val"]}</b><span>{ {"leak": "draining", "feed": "adding", "shut": "shut", None: "no data"}[z["st"]] }</span></div></li>''' for z in b["noz"] if z["group"] == grp)
         rows.append(f'<h3>{title}</h3><ul class="noz">{items}</ul>')
     return f'''<div class="verdict s-{S_}"><b>Liquidity ball: {E(b["state"])}.</b> {c["leak"]} nozzles leaking, {c["feed"]} adding, {c["shut"]} shut.{E(verdict_extra)} <span class="arr {ball_move(b)}">a month ago: {E(b["state0"].lower())}</span></div>
 <p class="lede">Liquidity is a ball with nozzles. Each one is letting air out, letting air in, or shut. Stealth nozzles are the quiet ones nobody calls QE. When one or two close, the ball stops shrinking for a while; when they all close, it reinflates.</p>
-<div class="ballc">{ball_svg(b)}<div class="bleg"><span class="s-red"><i></i>Air out</span><span class="s-green"><i></i>Air in</span><span class="s-grey"><i></i>Shut</span></div></div>
-<h3>Net airflow, last 13 weeks</h3>{flows}<p class="muted fine">{net}</p>
+<div class="ballc">{ball_svg(b)}<div class="bleg"><span class="s-red"><i></i>Air out</span><span class="s-green"><i></i>Air in</span><span class="s-grey"><i></i>Shut</span></div>
+<p class="btap">Amounts are 13-week flows (the dollar is a % move). Tap a nozzle for its detail.</p></div>
+<h3 id="netflow">Net airflow, last 13 weeks</h3>{flows}<p class="muted fine">{net}</p>
 <h3>Where the ball is</h3><div class="ladder">{ladder}</div><p class="muted fine">{E(BALL_NEXT.get(b["state"], ""))}</p>
 <div class="stl"><div class="sh"><b>Stealth liquidity detector</b><span class="{"onp" if b["stealth_on"] else "offp"}">{"ON" if b["stealth_on"] else "OFF"}</span></div>{st_p}
 <small>Turns on when the Fed isn&#39;t cutting and a stealth nozzle adds $25B+ in 13 weeks ($100B+ for the bill shift), emergency lending tops $10B, the daily repo window tops $15B outside month-end (or averages $30B over 5 days), or swap lines pass $5B.</small>
