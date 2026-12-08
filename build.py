@@ -37,7 +37,6 @@ def http(url, tries=3):
             time.sleep(2 * (i + 1))
     raise err
 
-
 def fred(series_id, days=1200):
     """List of (date, float) ascending. Empty list on failure."""
     if MOCK:
@@ -66,7 +65,6 @@ def fred(series_id, days=1200):
         print(f"FRED {series_id} failed: {e}")
         hlog("FRED", series_id, False, note=str(e)[:90])
         return []
-
 
 STOOQ = {"GC=F": "xauusd", "SI=F": "xagusd", "BTC-USD": "btcusd", "JPY=X": "usdjpy", "EURUSD=X": "eurusd"}
 
@@ -108,7 +106,6 @@ def prices(sym):
         hlog("Yahoo", sym, False, note="Yahoo and Stooq both failed")
         return None
 
-
 def ebp():
     """Gilchrist-Zakrajsek excess bond premium from the Fed (monthly CSV). Returns (ebp_series, recession_prob_series)."""
     if MOCK:
@@ -142,7 +139,6 @@ def ebp():
         print(f"EBP failed: {ex}")
         return [], []
 
-
 def prices_long(sym):
     """Monthly (date, close) history, as long as Yahoo has it. Used for the red-zone percentiles."""
     if MOCK:
@@ -158,7 +154,6 @@ def prices_long(sym):
     except Exception as e:
         print(f"Yahoo long {sym} failed: {e}")
         return []
-
 
 # ---- DailyJobCuts.com: a hand-curated daily list of announced US layoffs. No data feed, so we read the
 # pages once a day (reusing the copy we published earlier that day) and tally announced cuts by week.
@@ -495,7 +490,6 @@ def mock_fred(sid, days):
         out.append((d, v))
     out[-1] = (out[-1][0], base)
     return out
-
 
 def mock_prices(sym):
     random.seed(sym)
@@ -3567,12 +3561,13 @@ def render(d):
 </div></header>
 {html_cockpit(d)}
 {briefing_html(briefing(d), tone)}
+<section class="wrap gsec" id="gauges"><h2>All system gauges</h2><p class="lede">Every gauge behind the dashboard, grouped. Each group shows its color count; tap to open. Color shows the level. The arrow shows the last month&#39;s move, colored by better or worse. Lines show the past year.</p>{"".join(gauge_html)}</section>
 <section class="wrap chg" id="changes"><div class="chh"><h2>What changed</h2>
 <div class="chips" role="tablist"><button data-w="last" class="on">Since last visit</button><button data-w="1">1 day</button><button data-w="7">1 week</button><button data-w="30">1 month</button></div></div>
 <div id="chsum" class="verdict s-grey">Loading change history&hellip;</div><ul id="chlist" class="chl"></ul>
 <details id="chmore" hidden><summary>Show all changes</summary><ul id="chall" class="chl"></ul></details>
 <script type="application/json" id="snapnow">{json.dumps(d["snap"]).replace("</", "<\\/")}</script></section>
-<nav class="jump wrap"><a href="#core">Crisis core</a><a href="#triggers">Triggers</a><a href="#calendar">Next 14 days</a><a href="#liq">Liquidity</a><a href="#regime">Regime</a><a href="#sizing">Sizing</a><a href="#hard">Hard assets</a><a href="#watch">Watchlist</a><a href="#gauges">Gauges</a><a href="#blood">Blood</a><a href="#pivot">Pivot</a><a href="#fed">Fed</a><a href="#recession">Recession</a><a href="#jobs">Jobs</a><a href="#main">Main St</a><a href="#odds">Odds</a><a href="#positioning">Positioning</a><a href="#buildup">Build-up</a><a href="#track">Track record</a><a href="#health">Data health</a></nav>
+<nav class="jump wrap"><a href="#gauges">Gauges</a><a href="#core">Crisis core</a><a href="#triggers">Triggers</a><a href="#calendar">Next 14 days</a><a href="#liq">Liquidity</a><a href="#regime">Regime</a><a href="#sizing">Sizing</a><a href="#hard">Hard assets</a><a href="#watch">Watchlist</a><a href="#blood">Blood</a><a href="#pivot">Pivot</a><a href="#fed">Fed</a><a href="#recession">Recession</a><a href="#jobs">Jobs</a><a href="#main">Main St</a><a href="#odds">Odds</a><a href="#positioning">Positioning</a><a href="#buildup">Build-up</a><a href="#track">Track record</a><a href="#health">Data health</a></nav>
 <div class="legend wrap"><span><i class="s-green"></i>Healthy</span><span><i class="s-yellow"></i>Caution</span><span><i class="s-red"></i>Stress</span><span class="arr better">&#9660; better</span><span class="arr worse">&#9650; worse</span></div>
 <main class="wrap">
 <section id="core"><h2>Crisis core</h2><p class="lede">The six channels behind past breaks. They alone set the regime: 4+ red = RED; 2+ red, with yellows counting half = YELLOW. Tap a light for its trigger.</p>
@@ -3601,7 +3596,6 @@ def render(d):
 
 <section id="watch"><h2>Watchlist</h2><p class="lede">Each ticker's setup, filtered through the regime. Nothing turns green in a red regime unless the capitulation signal is on. The colored word is the volatility-adjusted trend (bullish, neutral or bearish). Lines show 6 months. {edit}</p>{"".join(wl) or '<p class="muted">Your watchlist is empty.</p>'}</section>
 
-<section id="gauges"><h2>All system gauges</h2><p class="lede">Every gauge behind the dashboard, grouped. Each group shows its color count; tap to open. Color shows the level. The arrow shows the last month&#39;s move, colored by better or worse. Lines show the past year.</p>{"".join(gauge_html)}</section>
 
 <section id="blood"><h2>Blood in the streets</h2><div class="verdict s-{capv[1]}"><b>{nc} of 5</b> {E(capv[0])}</div>
 <p class="lede">Washout signals that marked past bottoms. 3+ turns it on and overrides the regime for buying.</p><ul class="chk">{checklist(d["caps"])}</ul></section>
@@ -3644,7 +3638,6 @@ if(location.hash){{openT(location.hash.slice(1));const t=document.getElementById
     dot = {"GREEN": "\U0001F7E2", "YELLOW": "\U0001F7E1", "RED": "\U0001F534"}.get(reg, "\u26AA")
     head = HEAD.replace("%%TITLE%%", f"{dot} {reg} \xb7 System Health").replace("%%FAVICON%%", f"favicon-{tone}.png").replace("</style></head><body>", ADDON_CSS + "</style></head><body>")
     return head + body.replace("%%CHANGES_JS%%", CHANGES_JS) + "\n</body></html>"
-
 
 CHANGES_JS = r"""
 (function(){
@@ -3817,6 +3810,7 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 .mv .arr{white-space:normal;text-align:right;line-height:1.25}
 .mv .pill{font-size:15px}
 .mrow p{margin:0 0 8px;font-size:14px}
+.gsec{padding-top:18px;padding-bottom:14px;border-bottom:1px solid var(--line)}
 .gcat{border-top:1px solid var(--line)}.gcat:last-of-type{border-bottom:1px solid var(--line)}
 .gcat>summary{display:grid;grid-template-columns:5px minmax(0,1fr) auto 14px;gap:10px;align-items:center;padding:12px 0;min-height:48px}
 .gcat>summary b{font-size:16px;font-weight:700}.gcat>summary::after{content:"\\25BE";color:var(--mut);font-size:13px;transition:transform .15s}
@@ -3958,7 +3952,6 @@ footer a,.lede a{color:inherit}
 @media (min-width:640px){.lights{grid-template-columns:repeat(3,minmax(0,1fr))}.tiles{grid-template-columns:repeat(3,minmax(0,1fr))}.kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
 </style></head><body>"""
 
-
 def write_icon(path):
     """180x180 PNG app icon: three status lights on a dark tile. Stdlib only."""
     W = H = 180
@@ -3977,7 +3970,6 @@ def write_icon(path):
     def chunk(t, b): return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xffffffff)
     png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
     open(path, "wb").write(png)
-
 
 FAV_COLORS = {"green": ((34, 197, 94), (12, 92, 46)), "yellow": ((250, 190, 40), (138, 90, 0)),
               "red": ((239, 68, 58), (140, 28, 20)), "grey": ((156, 163, 175), (75, 85, 99))}
@@ -3999,7 +3991,6 @@ def write_favicon(path, tone):
     def chunk(t, b): return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xffffffff)
     png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
     open(path, "wb").write(png)
-
 
 if __name__ == "__main__":
     build()
