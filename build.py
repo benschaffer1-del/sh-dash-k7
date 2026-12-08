@@ -3560,6 +3560,8 @@ def render(d):
 <div class="stale" id="stale">Data is more than 3 hours old. The hourly update may have paused.</div>
 </div></header>
 {html_cockpit(d)}
+<nav class="jump wrap"><a href="#gauges">Gauges</a><a href="#core">Crisis core</a><a href="#triggers">Triggers</a><a href="#calendar">Next 14 days</a><a href="#liq">Liquidity</a><a href="#regime">Regime</a><a href="#sizing">Sizing</a><a href="#hard">Hard assets</a><a href="#watch">Watchlist</a><a href="#blood">Blood</a><a href="#pivot">Pivot</a><a href="#fed">Fed</a><a href="#recession">Recession</a><a href="#jobs">Jobs</a><a href="#main">Main St</a><a href="#odds">Odds</a><a href="#positioning">Positioning</a><a href="#buildup">Build-up</a><a href="#track">Track record</a><a href="#health">Data health</a></nav>
+<div class="legend wrap"><span><i class="s-green"></i>Healthy</span><span><i class="s-yellow"></i>Caution</span><span><i class="s-red"></i>Stress</span><span class="arr better">&#9660; better</span><span class="arr worse">&#9650; worse</span></div>
 {briefing_html(briefing(d), tone)}
 <section class="wrap gsec" id="gauges"><h2>All system gauges</h2><p class="lede">Every gauge behind the dashboard, grouped. Each group shows its color count; tap to open. Color shows the level. The arrow shows the last month&#39;s move, colored by better or worse. Lines show the past year.</p>{"".join(gauge_html)}</section>
 <section class="wrap chg" id="changes"><div class="chh"><h2>What changed</h2>
@@ -3567,8 +3569,6 @@ def render(d):
 <div id="chsum" class="verdict s-grey">Loading change history&hellip;</div><ul id="chlist" class="chl"></ul>
 <details id="chmore" hidden><summary>Show all changes</summary><ul id="chall" class="chl"></ul></details>
 <script type="application/json" id="snapnow">{json.dumps(d["snap"]).replace("</", "<\\/")}</script></section>
-<nav class="jump wrap"><a href="#gauges">Gauges</a><a href="#core">Crisis core</a><a href="#triggers">Triggers</a><a href="#calendar">Next 14 days</a><a href="#liq">Liquidity</a><a href="#regime">Regime</a><a href="#sizing">Sizing</a><a href="#hard">Hard assets</a><a href="#watch">Watchlist</a><a href="#blood">Blood</a><a href="#pivot">Pivot</a><a href="#fed">Fed</a><a href="#recession">Recession</a><a href="#jobs">Jobs</a><a href="#main">Main St</a><a href="#odds">Odds</a><a href="#positioning">Positioning</a><a href="#buildup">Build-up</a><a href="#track">Track record</a><a href="#health">Data health</a></nav>
-<div class="legend wrap"><span><i class="s-green"></i>Healthy</span><span><i class="s-yellow"></i>Caution</span><span><i class="s-red"></i>Stress</span><span class="arr better">&#9660; better</span><span class="arr worse">&#9650; worse</span></div>
 <main class="wrap">
 <section id="core"><h2>Crisis core</h2><p class="lede">The six channels behind past breaks. They alone set the regime: 4+ red = RED; 2+ red, with yellows counting half = YELLOW. Tap a light for its trigger.</p>
 <div class="lights">{"".join(core)}</div></section>
@@ -3767,7 +3767,7 @@ h1,h2,h3{font-family:'Inter Tight',Inter,sans-serif;margin:0}
 .note{background:rgba(255,255,255,.95);color:#14201a;border-radius:8px;padding:8px 12px;margin:10px 0 0;font-weight:600;font-size:14px}
 .note.on{color:#0f6b3a}
 .stale{display:none;background:#fdefc3;color:#7a5200;padding:8px 12px;border-radius:8px;margin-top:10px;font-size:14px;font-weight:600}
-.jump{display:flex;gap:6px;overflow-x:auto;padding-top:12px;padding-bottom:4px;scrollbar-width:none}
+.jump{display:flex;gap:6px;overflow-x:auto;padding-top:14px;padding-bottom:4px;scrollbar-width:none}
 .jump::-webkit-scrollbar{display:none}
 .jump a{flex:none;font-size:13px;font-weight:600;color:var(--ink);text-decoration:none;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:7px 12px}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--mut);padding-top:10px;padding-bottom:4px}
