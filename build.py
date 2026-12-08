@@ -2140,7 +2140,6 @@ def html_cockpit(d):
     if kz:
         tiles.append(("#sizing", "yellow" if kz["cash"] >= 40 else "green" if kz["cash"] <= 10 else "grey", "KISS-style mix",
                       f"{kz['stocks']:.0f} / {kz['dfn']:.0f} / {kz['btc']:.0f} / {kz['cash']:.0f}", f"Stocks / {kz['def_name'].lower()} / bitcoin / cash"))
-    if not tiles: return ""
     t_ = "".join(f'<a href="{h}" class="s-{tone}"><small>{E(k)}</small><b>{E(v)}</b><span>{E(sub)}</span></a>' for h, tone, k, v, sub in tiles)
     warn = ""
     hr = d.get("health")
@@ -2149,7 +2148,7 @@ def html_cockpit(d):
     flags = [f for f in (tr or {}).get("flags", [])]
     if flags:
         warn += f'<p class="warnbar">Manual trigger on: {E(", ".join(k.title() for k, _ in flags))}. <a href="#triggers">See trigger watch</a></p>'
-    return f'<div class="wrap"><div class="cock">{t_}</div>{warn}</div>'
+    return f'<div class="wrap">{warn}</div>' if warn else ""
 
 def html_triggers(d):
     tr = d.get("trig")
@@ -3274,6 +3273,12 @@ def render(d):
     trend_txt = ("worse than" if rn > rp else "better than" if rn < rp else "same as") + f" a month ago ({rp})"
     trend_cls = "worse" if rn > rp else "better" if rn < rp else "flat"
     regime_prev = d["calc_prev"]
+    mv_ = []
+    for l in d["core"]:
+        if N in (l["prev"], l["st"]) or l["prev"] == l["st"]: continue
+        wz = {(R, Y): 0, (R, G): 0, (Y, G): 0}.get((l["prev"], l["st"]), 1)
+        mv_.append(f'<span style="white-space:nowrap">{E(SHORT[l["key"]])} {"&#9650; worse" if wz else "&#9660; better"}</span>')
+    lights_move = ("Crisis lights vs a month ago: " + ", ".join(mv_) + ".") if mv_ else "Crisis lights unchanged vs a month ago."
 
     # ---------------- crisis core
     core = []
@@ -3555,16 +3560,9 @@ def render(d):
 <header class="banner b-{tone}"><div class="wrap">
 <div class="top"><span>US financial system</span><span id="upd" data-t="{upd}">Updated {upd}</span></div>
 <h1>{reg}</h1>
-<p class="sub">{E(guide)}</p>
+<p class="sub">{E(guide)} <span class="subm">{lights_move}</span></p>
 <div class="lamps" aria-label="The six crisis lights">{lamps}</div>
-<div class="kpis">
-<div><b>{rn} of 6</b><small>crisis lights red ({d["yels"]} yellow)</small></div>
-<div><b class="t-{trend_cls}">{"&#9650; Worse" if trend_cls=="worse" else "&#9660; Better" if trend_cls=="better" else "Unchanged"}</b><small>vs a month ago, when {rp} {"was" if rp==1 else "were"} red and the regime was {regime_prev}</small></div>
-<div><b>{E(deploy)}</b><small>new money to deploy</small></div>
-<div><b>{nrw} of 8</b><small>recession signals lit ({nrwp} a month ago)</small></div>
-<div><b>{E(d["ball"]["state"] if d.get("ball") else d["lstate"])}</b><small>liquidity ball (a month ago: {E((d["ball"]["state0"] if d.get("ball") else d["lstate_prev"]).lower())})</small></div>
-<div><b>{d["nb_conf"]} of 3</b><small>hard-asset bottoms confirmed ({d["nb_bot"]} bottoming)</small></div>
-</div>{cap_note}{ov_note}
+{cap_note}{ov_note}
 <div class="stale" id="stale">Data is more than 3 hours old. The hourly update may have paused.</div>
 </div></header>
 {html_cockpit(d)}
@@ -3768,6 +3766,7 @@ h1,h2,h3{font-family:'Inter Tight',Inter,sans-serif;margin:0}
 .lamps i{width:22px;height:22px;border-radius:50%;background:var(--c);box-shadow:0 0 0 2px rgba(255,255,255,.8)}
 .banner .lamps .s-green{--c:#4fe08f}.banner .lamps .s-yellow{--c:#ffd24d}.banner .lamps .s-red{--c:#ff6b5e}.banner .lamps .s-grey{--c:#9aa1a8}
 .sub{font-size:18px;font-weight:600;margin:0 0 14px;text-wrap:balance}
+.subm{display:block;font-size:14px;font-weight:500;opacity:.9;margin-top:4px}
 .kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .kpis div{background:rgba(255,255,255,.14);border-radius:10px;padding:8px 11px}
 .kpis b{display:block;font-family:'Inter Tight',sans-serif;font-size:18px;line-height:1.2}.kpis small{font-size:12px;opacity:.85}
