@@ -3324,7 +3324,7 @@ def briefing_html(b, tone):
 LIVE_GROUPS = [
     ("Stocks", [("FOREXCOM:SPXUSD", "S&P 500"), ("FOREXCOM:NSXUSD", "Nasdaq 100"), ("FOREXCOM:DJI", "Dow"),
                 ("FOREXCOM:US2000", "Russell 2000"), ("TVC:VIX", "VIX (fear)")]),
-    ("Rates, dollar, hard assets", [("TVC:US10Y", "10-yr yield"), ("TVC:DXY", "Dollar index"), ("FX:USDJPY", "Dollar / yen"),
+    ("Rates, dollar, hard assets", [("CBOE:TNX", "10-yr yield"), ("CAPITALCOM:DXY", "Dollar index"), ("FX:USDJPY", "Dollar / yen"),
                 ("OANDA:XAUUSD", "Gold"), ("OANDA:XAGUSD", "Silver"), ("TVC:UKOIL", "Brent oil"), ("BITSTAMP:BTCUSD", "Bitcoin")]),
 ]
 LIVE_HTML = """<details class="live wrap" id="live" open><summary><span class="ldot"></span>Live markets<small>updates every few seconds</small></summary>
@@ -3339,15 +3339,16 @@ LIVE_HTML = """<details class="live wrap" id="live" open><summary><span class="l
     if(done||!det.open) return; done=true;
     cfg.colorTheme=(window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';
     var s=document.createElement('script'); s.async=true; s.type='text/javascript';
-    s.src='https://s3.tradingview.com/external-embedding/embed-widget-market-quotes.js';
+    s.src='https://s3.tradingview.com/external-embedding/embed-widget-market-overview.js';
     s.text=JSON.stringify(cfg); document.getElementById('tvq').appendChild(s);
   }
   det.addEventListener('toggle',function(){ try{localStorage.setItem('sh_live',det.open?'1':'0');}catch(e){} load(); });
   load();
 })();</script>"""
 LIVE_HTML = LIVE_HTML.replace("%CFG%", json.dumps({
-    "width": "100%", "height": 400, "isTransparent": True, "showSymbolLogo": False, "locale": "en",
-    "symbolsGroups": [{"name": g, "originalName": g, "symbols": [{"name": s_, "displayName": n_} for s_, n_ in syms]} for g, syms in LIVE_GROUPS]}))
+    "width": "100%", "height": 430, "isTransparent": True, "showSymbolLogo": False, "showChart": False,
+    "showFloatingTooltip": False, "dateRange": "1D", "locale": "en",
+    "tabs": [{"title": g, "originalTitle": g, "symbols": [{"s": s_, "d": n_} for s_, n_ in syms]} for g, syms in LIVE_GROUPS]}))
 LIVE_CSS = """
 .live{padding-top:10px;padding-bottom:4px}
 .live summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px;padding:6px 0}
@@ -3357,7 +3358,7 @@ LIVE_CSS = """
 .live:not([open]) summary::after{content:"Show"}
 .ldot{width:8px;height:8px;border-radius:50%;background:var(--g);box-shadow:0 0 0 3px var(--gbg);animation:lp 2s infinite}
 @keyframes lp{50%{opacity:.35}}
-#tvq{height:400px;border-radius:12px;overflow:hidden;background:var(--card)}
+#tvq{height:430px;border-radius:12px;overflow:hidden;background:var(--card)}
 """
 
 def render(d):
