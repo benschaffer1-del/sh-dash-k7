@@ -37,34 +37,80 @@ def http(url, tries=3):
             time.sleep(2 * (i + 1))
     raise err
 
+FRED_CACHE = {}     # last good copy of every FRED series, from the previous published fred_cache.json
+FRED_GOT = {}       # what this run will save as the next fred_cache.json
+CACHE_MAX_AGE = 21  # days: older saved copies are not used
+
+def load_fred_cache():
+    if MOCK or not (REPO and "/" in REPO): return {}
+    owner, repo = REPO.split("/", 1)
+    try:
+        j = json.loads(http(f"https://{owner.lower()}.github.io/{repo}/fred_cache.json", tries=2))
+        return j.get("s", {}) if isinstance(j, dict) else {}
+    except Exception as e:
+        print(f"No FRED cache yet ({e})")
+        return {}
+
+def cache_pack(rows):
+    """[(date, val)] -> [first_ordinal, [day gaps], [values]] (compact JSON)."""
+    o = [d.toordinal() for d, _ in rows]
+    return [o[0], [b - a for a, b in zip(o, o[1:])], [round(v, 6) for _, v in rows]]
+
+def cache_unpack(p):
+    o, out = p[0], []
+    for i, v in enumerate(p[2]):
+        if i: o += p[1][i - 1]
+        out.append((dt.date.fromordinal(o), v))
+    return out
+
+def _fred_rows(series_id, start, use_api):
+    if use_api:
+        q = urllib.parse.urlencode({"series_id": series_id, "api_key": FRED_KEY,
+                                    "file_type": "json", "observation_start": start})
+        obs = json.loads(http("https://api.stlouisfed.org/fred/series/observations?" + q))["observations"]
+        rows = [(o["date"], o["value"]) for o in obs]
+    else:
+        rows = list(csv.reader(io.StringIO(http(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={start}"))))[1:]
+    out = []
+    for d, v in rows:
+        try:
+            out.append((dt.date.fromisoformat(d), float(v)))
+        except ValueError:
+            pass
+    return out
+
 def fred(series_id, days=1200):
-    """List of (date, float) ascending. Empty list on failure."""
+    """List of (date, float) ascending. Tries both FRED endpoints, then the last good saved copy. Empty list on failure."""
     if MOCK:
         out = mock_fred(series_id, days)
         hlog("FRED", series_id, bool(out), out[-1][0] if out else None, n=len(out))
+        FRED_GOT[series_id] = out
         return out
-    start = (TODAY - dt.timedelta(days=days)).isoformat()
+    start_d = TODAY - dt.timedelta(days=days); start = start_d.isoformat()
+    err = "no observations"
+    for use_api in ([True, False] if FRED_KEY else [False]):
+        try:
+            out = _fred_rows(series_id, start, use_api)
+            if out:
+                hlog("FRED", series_id, True, out[-1][0], n=len(out))
+                FRED_GOT[series_id] = out
+                return out
+        except Exception as e:
+            err = str(e)[:90]
+            print(f"FRED {series_id} failed via {'API' if use_api else 'CSV'}: {e}")
+    # both live routes failed: fall back to the last good copy, if it's recent enough
     try:
-        if FRED_KEY:
-            q = urllib.parse.urlencode({"series_id": series_id, "api_key": FRED_KEY,
-                                        "file_type": "json", "observation_start": start})
-            obs = json.loads(http("https://api.stlouisfed.org/fred/series/observations?" + q))["observations"]
-            rows = [(o["date"], o["value"]) for o in obs]
-        else:
-            text = http(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={start}")
-            rows = list(csv.reader(io.StringIO(text)))[1:]
-        out = []
-        for d, v in rows:
-            try:
-                out.append((dt.date.fromisoformat(d), float(v)))
-            except ValueError:
-                pass
-        hlog("FRED", series_id, bool(out), out[-1][0] if out else None, note="" if out else "no observations", n=len(out))
+        old = cache_unpack(FRED_CACHE[series_id]) if series_id in FRED_CACHE else []
+    except Exception:
+        old = []
+    if old and (TODAY - old[-1][0]).days <= CACHE_MAX_AGE:
+        out = [r for r in old if r[0] >= start_d]
+        FRED_GOT[series_id] = old
+        HEALTH[("FRED", series_id)] = dict(src="FRED", name=series_id, ok=True, last=out[-1][0], n=len(out), cached=True,
+                                           note=f"Live download failed ({err}), so this uses the last good copy, through {out[-1][0].strftime('%b %-d')}. It retries every hour.")
         return out
-    except Exception as e:
-        print(f"FRED {series_id} failed: {e}")
-        hlog("FRED", series_id, False, note=str(e)[:90])
-        return []
+    hlog("FRED", series_id, False, note=err)
+    return []
 
 STOOQ = {"GC=F": "xauusd", "SI=F": "xagusd", "BTC-USD": "btcusd", "JPY=X": "usdjpy", "EURUSD=X": "eurusd"}
 
@@ -733,13 +779,15 @@ LIGHTS = [
 ]
 
 def regime_from(lights, S, t):
-    sts = [l["st"] for l in lights]
-    if sts.count(N) >= 3: return "NO DATA"
+    """Missing lights count as their last known color (or yellow if never seen), and the regime is never GREEN while any is missing."""
+    raw = [l["st"] for l in lights]
+    if raw.count(N) >= 3: return "NO DATA"
+    sts = [l.get("held") or (Y if l["st"] == N else l["st"]) for l in lights]
     reds, yels = sts.count(R), sts.count(Y)
     sahm, hy = at(S["SAHMREALTIME"], t), at(S["BAMLH0A0HYM2"], t)
     if reds >= 4 or (num(sahm) and sahm >= 0.5) or (num(hy) and hy >= 6): return "RED"
     if reds >= 2 or reds + 0.5 * yels >= 2: return "YELLOW"
-    return "GREEN"
+    return "YELLOW" if N in raw else "GREEN"
 
 # =========================================================================== main street (K-shape)
 
@@ -1954,9 +2002,12 @@ def health_report(S, dj):
             lim = stale_limit(src, name, S)
             if h["last"] and lim and (TODAY - h["last"]).days > lim:
                 issue = f"Stale: newest data is from {h['last'].strftime('%b %-d, %Y')}"
+            elif h.get("cached"):
+                issue, sev = h["note"], "cache"
             elif h["note"]:
                 issue, sev = h["note"], "grey"
-        if (src, name) in CORE_FEEDS and issue and sev != "grey": sev = "red"
+        if (src, name) in CORE_FEEDS and issue and sev not in ("grey", "cache"): sev = "red"
+        if sev == "cache": sev = "yellow"
         if issue: probs.append(dict(src=src, name=f"{FEED_NAMES[name]} ({name})" if name in FEED_NAMES else name, issue=issue, sev=sev,
                                     short=FEED_NAMES.get(name, name)))
         else: n_ok += 1
@@ -2501,6 +2552,8 @@ FRED_IDS = sorted(({g[2] for g in GAUGES} | {"IORB", "FGRECPT", "DFF", "WALCL", 
 LONG_IDS = ["BCNSDODNS", "CMDEBT", "CSUSHPINSA", "GDP", "NCBEILQ027S"]
 
 def build():
+    FRED_CACHE.update(load_fred_cache())
+    prev_hist = load_history()
     grow = [g_[0] for g_ in GROWTH_IDS]
     S = {i: fred(i) for i in sorted(set(FRED_IDS) | set(NEW_IDS)) if i not in BT_IDS and i not in grow}
     S.update({i: fred(i, days=9800) for i in BT_IDS})       # since 2000, for the track record
@@ -2526,6 +2579,13 @@ def build():
     for key, name, fn, rule in LIGHTS:
         now = fn(S, P, TODAY); prev = fn(S, P, MONTH_AGO)
         core.append(dict(key=key, name=name, rule=rule, prev=prev["st"], **now)); core_prev.append(prev)
+    for l in core:   # no fresh data: hold the last color we actually saw
+        if l["st"] != N: continue
+        seen = next(((h.get("lights") or {}).get(l["name"]) for h in reversed(prev_hist)
+                     if (h.get("lights") or {}).get(l["name"]) in (R, Y, G)), None)
+        l["held"] = seen or Y
+        l["detail"] = (f"No fresh data. Counted as {seen} (its last reading) until data returns" if seen
+                       else "No fresh data. Counted as YELLOW until data returns")
     calc = regime_from(core, S, TODAY); calc_prev = regime_from(core_prev, S, MONTH_AGO)
     override = ""
     if os.path.exists("regime_override.txt"):
@@ -2749,7 +2809,6 @@ def build():
              reds_prev=reds_prev, gauges=gauges, pivots=pivots, npiv=npiv, caps=caps, ncap=ncap, capitulation=capitulation,
              fp=fp, fed_light=core[-1], fedodds=fedodds, polys=polys, rwatch=rwatch, rwatch_prev=rwatch_prev, lstate=lstate, ltone=ltone, lstate_prev=lstate_prev, liq_rows=liq_rows, bottoms=bottoms,
              nb_conf=nb_conf, nb_bot=nb_bot, howell=howell, guards=guards, lead=lead, liq_ok=liq_ok, usd_ok=usd_ok, ms=ms, jb=jb, bu=bu, weeks=weeks, dj=dj, lay=lay, wc=wc, wc_all=wc_all, hard=hard, ratios=ratios, watch=watch, off=off)
-    prev_hist = load_history()
     snap = make_snapshot(d)
     d["snap"] = snap
     if MOCK: prev_hist = mock_history(snap)
@@ -2758,6 +2817,8 @@ def build():
     run_alerts(prev_hist[-1] if prev_hist else None, snap)
     hist = save_history(prev_hist, snap)
     json.dump(hist, open(os.path.join(OUT, "history.json"), "w"), separators=(",", ":"))
+    json.dump({"saved": NOW.isoformat(timespec="seconds"), "s": {k: cache_pack(v) for k, v in FRED_GOT.items() if v}},
+              open(os.path.join(OUT, "fred_cache.json"), "w"), separators=(",", ":"))
     open(os.path.join(OUT, "index.html"), "w").write(render(d))
     open(os.path.join(OUT, "manifest.webmanifest"), "w").write(json.dumps({
         "name": "System Health", "short_name": "Sys Health", "start_url": "./", "display": "standalone",
@@ -3257,6 +3318,48 @@ def briefing_html(b, tone):
 <li>Only dig into a section when something here points you to it. A red gauge on its own is not an alarm; red lights clustering and getting worse is.</li></ol></details>
 </section>'''
 
+# =========================================================================== live markets (loads in the browser, not in the hourly build)
+# TradingView's free widget. Broker quotes (FOREXCOM, OANDA), forex and crypto stream live and trade nearly 24 hours,
+# so overnight the index rows show where futures are pointing. Exchange feeds (VIX, 10-yr, oil) may run ~15 min behind.
+LIVE_GROUPS = [
+    ("Stocks", [("FOREXCOM:SPXUSD", "S&P 500"), ("FOREXCOM:NSXUSD", "Nasdaq 100"), ("FOREXCOM:DJI", "Dow"),
+                ("FOREXCOM:US2000", "Russell 2000"), ("TVC:VIX", "VIX (fear)")]),
+    ("Rates, dollar, hard assets", [("TVC:US10Y", "10-yr yield"), ("TVC:DXY", "Dollar index"), ("FX:USDJPY", "Dollar / yen"),
+                ("OANDA:XAUUSD", "Gold"), ("OANDA:XAGUSD", "Silver"), ("TVC:UKOIL", "Brent oil"), ("BITSTAMP:BTCUSD", "Bitcoin")]),
+]
+LIVE_HTML = """<details class="live wrap" id="live" open><summary><span class="ldot"></span>Live markets<small>updates every few seconds</small></summary>
+<div class="tradingview-widget-container" id="tvq"><div class="tradingview-widget-container__widget"></div></div>
+<p class="fine muted">Index rows are live broker prices that trade almost 24 hours, so overnight and premarket they show where futures are pointing. VIX, 10-yr and oil may lag about 15 minutes. Live prices: TradingView.</p>
+</details>
+<script>(function(){
+  var det=document.getElementById('live');
+  try{ if(localStorage.getItem('sh_live')==='0') det.open=false; }catch(e){}
+  var cfg=%CFG%, done=false;
+  function load(){
+    if(done||!det.open) return; done=true;
+    cfg.colorTheme=(window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';
+    var s=document.createElement('script'); s.async=true; s.type='text/javascript';
+    s.src='https://s3.tradingview.com/external-embedding/embed-widget-market-quotes.js';
+    s.text=JSON.stringify(cfg); document.getElementById('tvq').appendChild(s);
+  }
+  det.addEventListener('toggle',function(){ try{localStorage.setItem('sh_live',det.open?'1':'0');}catch(e){} load(); });
+  load();
+})();</script>"""
+LIVE_HTML = LIVE_HTML.replace("%CFG%", json.dumps({
+    "width": "100%", "height": 400, "isTransparent": True, "showSymbolLogo": False, "locale": "en",
+    "symbolsGroups": [{"name": g, "originalName": g, "symbols": [{"name": s_, "displayName": n_} for s_, n_ in syms]} for g, syms in LIVE_GROUPS]}))
+LIVE_CSS = """
+.live{padding-top:10px;padding-bottom:4px}
+.live summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px;padding:6px 0}
+.live summary::-webkit-details-marker{display:none}
+.live summary small{font-weight:500;font-size:12px;color:var(--mut)}
+.live summary::after{content:"Hide";margin-left:auto;font-size:12.5px;font-weight:600;color:var(--mut)}
+.live:not([open]) summary::after{content:"Show"}
+.ldot{width:8px;height:8px;border-radius:50%;background:var(--g);box-shadow:0 0 0 3px var(--gbg);animation:lp 2s infinite}
+@keyframes lp{50%{opacity:.35}}
+#tvq{height:400px;border-radius:12px;overflow:hidden;background:var(--card)}
+"""
+
 def render(d):
     reg = d["regime"]; tone = TONE[reg]
     guide = {"GREEN": "Healthy. Buy dips in uptrends.", "YELLOW": "Stress building. Small, staged buys only.",
@@ -3550,7 +3653,7 @@ def render(d):
         cap_note += '<p class="note on">BUY IN SIZE: Bitcoin, gold and silver bottoms confirmed with liquidity turning. See <a href="#hard">Hard assets</a>.</p>'
     lamps = "".join(f'<a href="#light-{l["key"]}" class="s-{TONE[l["st"]]}"><i></i><span>{SHORT[l["key"]]}</span></a>' for l in d["core"])
 
-    body = f'''
+    body = LIVE_HTML + f'''
 <header class="banner b-{tone}"><div class="wrap">
 <div class="top"><span>US financial system</span><span id="upd" data-t="{upd}">Updated {upd}</span></div>
 <h1>{reg}</h1>
@@ -3636,7 +3739,7 @@ function openT(id){{const el=document.getElementById(id);if(!el)return;let p=el;
 document.addEventListener('click',e=>{{const a=e.target.closest('a[href^="#"]');if(a)openT(a.getAttribute('href').slice(1));}});
 if(location.hash){{openT(location.hash.slice(1));const t=document.getElementById(location.hash.slice(1));if(t)setTimeout(()=>t.scrollIntoView(),50);}}</script>'''
     dot = {"GREEN": "\U0001F7E2", "YELLOW": "\U0001F7E1", "RED": "\U0001F534"}.get(reg, "\u26AA")
-    head = HEAD.replace("%%TITLE%%", f"{dot} {reg} \xb7 System Health").replace("%%FAVICON%%", f"favicon-{tone}.png").replace("</style></head><body>", ADDON_CSS + "</style></head><body>")
+    head = HEAD.replace("%%TITLE%%", f"{dot} {reg} \xb7 System Health").replace("%%FAVICON%%", f"favicon-{tone}.png").replace("</style></head><body>", ADDON_CSS + LIVE_CSS + "</style></head><body>")
     return head + body.replace("%%CHANGES_JS%%", CHANGES_JS) + "\n</body></html>"
 
 CHANGES_JS = r"""
