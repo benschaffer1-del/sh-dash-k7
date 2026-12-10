@@ -3361,6 +3361,35 @@ LIVE_CSS = """
 #tvq{height:400px;border-radius:12px;overflow:hidden;background:var(--card)}
 """
 
+WSORT_BAR = """<div class="wsort" id="wsort"><span>Sort</span><button data-k="i">List order</button><button data-k="day">Day %</button><button data-k="m1">Month %</button></div>"""
+WSORT_JS = """<script>(function(){
+  var box=document.getElementById('wlist'), bar=document.getElementById('wsort'); if(!box||!bar) return;
+  var st={k:'i',dir:-1}; try{ var sv=JSON.parse(localStorage.getItem('sh_wsort')||'null'); if(sv&&sv.k) st=sv; }catch(e){}
+  function val(r,k){ var v=r.getAttribute('data-'+k); return v===null||v===''?null:parseFloat(v); }
+  function apply(){
+    var rows=[].slice.call(box.children);
+    rows.sort(function(a,b){
+      if(st.k==='i') return val(a,'i')-val(b,'i');
+      var x=val(a,st.k), y=val(b,st.k);
+      if(x===null&&y===null) return val(a,'i')-val(b,'i'); if(x===null) return 1; if(y===null) return -1;
+      return st.dir<0 ? y-x : x-y;
+    });
+    rows.forEach(function(r){ box.appendChild(r); });
+    [].forEach.call(bar.querySelectorAll('button'),function(b){
+      var on=b.getAttribute('data-k')===st.k; b.classList.toggle('on',on);
+      var base=b.textContent.replace(/ [\u25B2\u25BC]$/,''); b.textContent=base+(on&&st.k!=='i'?(st.dir<0?' \u25BC':' \u25B2'):'');
+      b.title=on&&st.k!=='i'?(st.dir<0?'Biggest gains first. Tap again for biggest losses first.':'Biggest losses first. Tap again for biggest gains first.'):'';
+    });
+    try{ localStorage.setItem('sh_wsort',JSON.stringify(st)); }catch(e){}
+  }
+  bar.addEventListener('click',function(e){
+    var b=e.target.closest('button'); if(!b) return; var k=b.getAttribute('data-k');
+    if(k===st.k&&k!=='i') st.dir=-st.dir; else { st.k=k; st.dir=-1; }
+    apply();
+  });
+  apply();
+})();</script>"""
+
 def render(d):
     reg = d["regime"]; tone = TONE[reg]
     guide = {"GREEN": "Healthy. Buy dips in uptrends.", "YELLOW": "Stress building. Small, staged buys only.",
@@ -3629,12 +3658,13 @@ def render(d):
 
     # ---------------- watchlist
     wl = []
-    for w in d["watch"]:
+    for wi, w in enumerate(d["watch"]):
         if not w["ok"]:
-            wl.append(f'<div class="wrow"><div class="wmain"><span class="tkc"><span class="tk">{E(w["t"])}</span><small>No data. Check the symbol.</small></span></div></div>'); continue
+            wl.append(f'<div class="wrow" data-i="{wi}"><div class="wmain"><span class="tkc"><span class="tk">{E(w["t"])}</span><small>No data. Check the symbol.</small></span></div></div>'); continue
         sc = "pos" if w["setup"] == "Oversold" else "neg" if w["setup"] == "Overbought" else ""
         tc = "neg" if w["trend"] == "Downtrend" else ""
-        wl.append(f'''<details class="wrow"><summary class="wmain">
+        sday = f'{w["day"]:.6f}' if num(w["day"]) else ""; sm1 = f'{w["m1"]:.6f}' if num(w["m1"]) else ""
+        wl.append(f'''<details class="wrow" data-i="{wi}" data-day="{sday}" data-m1="{sm1}"><summary class="wmain">
 <span class="tkc"><span class="tk">{E(w["t"])}</span><small><span class="{sc}">{w["setup"]}</span><br><span class="{tc}">{w["trend"]}</span><br><span class="t3 {TREND_TONE[w.get("t3")]}">{E(w.get("t3") or "n/a")}</span></small></span>
 {spark(w["spark"], 60, 30, "w")}
 <span class="px">{money(w["price"])}<small class="{chg_class(w['day'])}">{pct(w["day"])} day</small><small class="{chg_class(w['m1'])}">{pct(w["m1"])} 1 mo</small></span>
@@ -3698,7 +3728,7 @@ def render(d):
 <p class="lede">A rebound inside a building credit or funding crisis is a trap. Any failing guard downgrades "buy in size" to 1/3 at most. The crisis and panic guards lift once the capitulation signal is on, because real bottoms come after the panic.</p>
 <ul class="guards">{gl}</ul></section>
 
-<section id="watch"><h2>Watchlist</h2><p class="lede">Each ticker's setup, filtered through the regime. Nothing turns green in a red regime unless the capitulation signal is on. The colored word is the volatility-adjusted trend (bullish, neutral or bearish). Lines show 6 months. {edit}</p>{"".join(wl) or '<p class="muted">Your watchlist is empty.</p>'}</section>
+<section id="watch"><h2>Watchlist</h2><p class="lede">Each ticker's setup, filtered through the regime. Nothing turns green in a red regime unless the capitulation signal is on. The colored word is the volatility-adjusted trend (bullish, neutral or bearish). Lines show 6 months. {edit}</p>{WSORT_BAR if wl else ""}<div id="wlist">{"".join(wl) or '<p class="muted">Your watchlist is empty.</p>'}</div>{WSORT_JS if wl else ""}</section>
 
 
 <section id="blood"><h2>Blood in the streets</h2><div class="verdict s-{capv[1]}"><b>{nc} of 5</b> {E(capv[0])}</div>
@@ -4040,6 +4070,10 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 .wca{text-align:right}
 /* watchlist */
 .wrow{border-top:1px solid var(--line)}
+.wsort{display:flex;align-items:center;gap:6px;margin:4px 0 8px;flex-wrap:wrap}
+.wsort span{font-size:12.5px;color:var(--mut);margin-right:2px}
+.wsort button{font:inherit;font-size:13px;font-weight:600;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+.wsort button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .wmain{display:grid;grid-template-columns:minmax(0,1fr) 60px 92px 104px;gap:8px;align-items:center;padding:10px 0;min-height:62px}
 .tkc{display:flex;flex-direction:column}.tk{font-weight:800;font-family:'Inter Tight',sans-serif;font-size:17px;line-height:1.2}
 .tkc small{font-size:12px;color:var(--mut);line-height:1.3}
