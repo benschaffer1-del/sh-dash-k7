@@ -2563,7 +2563,6 @@ def build():
                                       "QQQ", "IWM", "TLT", "DBC", "HYG", "XLU", "XLE", "HG=F", "VT", "BZ=F", "OWL", "ARES", "APO", "BX",
                                       "BKLN", "NVDA", "SMH", "ORCL", "CRWV", "EUFN", "BNP.PA", "GLE.PA", "ACA.PA", "EURUSD=X"]}
     ser = lambda sym: (P.get(sym) or {}).get("series") or []
-    SPY_CLOSES[:] = [[d_.isoformat(), round(c_, 4)] for d_, c_ in ser("SPY")[-12:]]
     # derived series
     S["X:CP"] = join(S["RIFSPPFAAD90NB"], S["DTB3"], lambda a, b: (a - b) * 100)
     S["X:CCCHY"] = join(S["BAMLH0A3HYC"], S["BAMLH0A0HYM2"], lambda a, b: a / b)
@@ -3328,7 +3327,7 @@ LIVE_GROUPS = [
     ("Hard assets", [("OANDA:XAUUSD", "Gold"), ("OANDA:XAGUSD", "Silver"), ("BITSTAMP:BTCUSD", "Bitcoin"), ("TVC:UKOIL", "Brent oil")]),
     ("Rates & dollar", [("PYTH:US10Y", "10-yr yield"), ("CAPITALCOM:DXY", "Dollar index"), ("FX:USDJPY", "Dollar / yen")]),
 ]
-LIVE_HTML = """<details class="live wrap" id="live" open><summary><span class="ldot"></span>Live markets<small id="lmv">updates every few seconds</small></summary>
+LIVE_HTML = """<details class="live wrap" id="live" open><summary><span class="ldot"></span>Live markets<small>updates every few seconds</small></summary>
 <div class="tradingview-widget-container" id="tvq"><div class="tradingview-widget-container__widget"></div></div>
 <p class="fine muted">Index rows are live broker prices that trade almost 24 hours, so overnight and premarket they show where futures are pointing. VIX, 10-yr and oil may lag about 15 minutes. Live prices: TradingView.</p>
 </details>
@@ -3345,34 +3344,13 @@ LIVE_HTML = """<details class="live wrap" id="live" open><summary><span class="l
   }
   det.addEventListener('toggle',function(){ try{localStorage.setItem('sh_live',det.open?'1':'0');}catch(e){} load(); });
   load();
-  // Shade the panel by the S&P 500's move today: live SPY price from Pyth's free public feed vs the prior close.
-  var closes=%CLOSES%, PYTH='19e09bb805456ada3979a7d1cbb4b6d63babc3a0f8e8a9509f68afa5c4c11cd5';
-  function etDate(sec){ return new Date(sec*1000).toLocaleDateString('en-CA',{timeZone:'America/New_York'}); }
-  function shade(){
-    if(document.hidden) return;
-    fetch('https://hermes.pyth.network/v2/updates/price/latest?ids[]='+PYTH+'&parsed=true',{cache:'no-store'})
-     .then(function(r){return r.json();}).then(function(j){
-      var p=j.parsed[0].price, px=Number(p.price)*Math.pow(10,p.expo), day=etDate(p.publish_time);
-      var prev=null; for(var i=closes.length-1;i>=0;i--){ if(closes[i][0]<day){ prev=closes[i][1]; break; } }
-      if(!prev||!px) return;
-      var chg=(px/prev-1)*100, a=Math.abs(chg), lvl=a<0.25?0:a<1?1:a<2?2:3;
-      det.className='live wrap '+(lvl?(chg>0?'up':'dn')+lvl:'flat');
-      var open=(Date.now()/1000-p.publish_time)<180;
-      document.getElementById('lmv').textContent='S&P 500 '+(chg>0?'+':'')+chg.toFixed(2)+'% '+(open?'today':'(last session, market closed)');
-    }).catch(function(){});
-  }
-  shade(); setInterval(shade,15000); document.addEventListener('visibilitychange',shade);
 })();</script>"""
 LIVE_HTML = LIVE_HTML.replace("%CFG%", json.dumps({
     "width": "100%", "height": 400, "isTransparent": True, "showSymbolLogo": False, "showChart": False,
     "showFloatingTooltip": False, "dateRange": "1D", "locale": "en",
     "tabs": [{"title": g, "originalTitle": g, "symbols": [{"s": s_, "d": n_} for s_, n_ in syms]} for g, syms in LIVE_GROUPS]}))
-SPY_CLOSES = []   # recent SPY daily closes, filled by build(); the page compares the live price to the prior close
 LIVE_CSS = """
-.live{margin:10px auto 0;width:calc(100% - 16px);max-width:744px;padding-top:6px;padding-bottom:8px;border-radius:14px;transition:background .6s}
-.live.up1{background:rgba(22,163,74,.08)}.live.up2{background:rgba(22,163,74,.16)}.live.up3{background:rgba(22,163,74,.26)}
-.live.dn1{background:rgba(220,38,38,.08)}.live.dn2{background:rgba(220,38,38,.16)}.live.dn3{background:rgba(220,38,38,.26)}
-.live.up1 #tvq,.live.up2 #tvq,.live.up3 #tvq,.live.dn1 #tvq,.live.dn2 #tvq,.live.dn3 #tvq{background:transparent}
+.live{margin:10px auto 0;width:calc(100% - 16px);max-width:744px;padding-top:6px;padding-bottom:8px;border-radius:14px}
 .live summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px;padding:6px 0}
 .live summary::-webkit-details-marker{display:none}
 .live summary small{font-weight:500;font-size:12px;color:var(--mut)}
@@ -3676,7 +3654,7 @@ def render(d):
         cap_note += '<p class="note on">BUY IN SIZE: Bitcoin, gold and silver bottoms confirmed with liquidity turning. See <a href="#hard">Hard assets</a>.</p>'
     lamps = "".join(f'<a href="#light-{l["key"]}" class="s-{TONE[l["st"]]}"><i></i><span>{SHORT[l["key"]]}</span></a>' for l in d["core"])
 
-    body = LIVE_HTML.replace("%CLOSES%", json.dumps(SPY_CLOSES)) + f'''
+    body = LIVE_HTML + f'''
 <header class="banner b-{tone}"><div class="wrap">
 <div class="top"><span>US financial system</span><span id="upd" data-t="{upd}">Updated {upd}</span></div>
 <h1>{reg}</h1>
