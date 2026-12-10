@@ -3323,9 +3323,9 @@ def briefing_html(b, tone):
 # so overnight the index rows show where futures are pointing. Exchange feeds (VIX, 10-yr, oil) may run ~15 min behind.
 LIVE_GROUPS = [
     ("Stocks", [("FOREXCOM:SPXUSD", "S&P 500"), ("FOREXCOM:NSXUSD", "Nasdaq 100"), ("FOREXCOM:DJI", "Dow"),
-                ("FOREXCOM:US2000", "Russell 2000"), ("TVC:VIX", "VIX (fear)")]),
-    ("Rates, dollar, hard assets", [("CBOE:TNX", "10-yr yield"), ("CAPITALCOM:DXY", "Dollar index"), ("FX:USDJPY", "Dollar / yen"),
-                ("OANDA:XAUUSD", "Gold"), ("OANDA:XAGUSD", "Silver"), ("TVC:UKOIL", "Brent oil"), ("BITSTAMP:BTCUSD", "Bitcoin")]),
+                ("FOREXCOM:US2000", "Russell 2000"), ("CAPITALCOM:VIX", "VIX (fear)")]),
+    ("Hard assets", [("OANDA:XAUUSD", "Gold"), ("OANDA:XAGUSD", "Silver"), ("BITSTAMP:BTCUSD", "Bitcoin"), ("TVC:UKOIL", "Brent oil")]),
+    ("Rates & dollar", [("CBOE:TNX", "10-yr yield"), ("CAPITALCOM:DXY", "Dollar index"), ("FX:USDJPY", "Dollar / yen")]),
 ]
 LIVE_HTML = """<details class="live wrap" id="live" open><summary><span class="ldot"></span>Live markets<small>updates every few seconds</small></summary>
 <div class="tradingview-widget-container" id="tvq"><div class="tradingview-widget-container__widget"></div></div>
@@ -3346,7 +3346,7 @@ LIVE_HTML = """<details class="live wrap" id="live" open><summary><span class="l
   load();
 })();</script>"""
 LIVE_HTML = LIVE_HTML.replace("%CFG%", json.dumps({
-    "width": "100%", "height": 430, "isTransparent": True, "showSymbolLogo": False, "showChart": False,
+    "width": "100%", "height": 400, "isTransparent": True, "showSymbolLogo": False, "showChart": False,
     "showFloatingTooltip": False, "dateRange": "1D", "locale": "en",
     "tabs": [{"title": g, "originalTitle": g, "symbols": [{"s": s_, "d": n_} for s_, n_ in syms]} for g, syms in LIVE_GROUPS]}))
 LIVE_CSS = """
@@ -3358,7 +3358,7 @@ LIVE_CSS = """
 .live:not([open]) summary::after{content:"Show"}
 .ldot{width:8px;height:8px;border-radius:50%;background:var(--g);box-shadow:0 0 0 3px var(--gbg);animation:lp 2s infinite}
 @keyframes lp{50%{opacity:.35}}
-#tvq{height:430px;border-radius:12px;overflow:hidden;background:var(--card)}
+#tvq{height:400px;border-radius:12px;overflow:hidden;background:var(--card)}
 """
 
 def render(d):
