@@ -26,15 +26,41 @@ R, Y, G, N = "RED", "YELLOW", "GREEN", "NODATA"
 
 # =========================================================================== data access
 
+T0 = time.time()
+FETCH_BUDGET = 420   # seconds. After this, stop waiting on the network and finish with saved copies, so a slow source
+                     # can never push the run past GitHub's 10-minute limit (which cancels it and publishes nothing).
+HOST_FAILS = {}      # consecutive failures per host this run: after 3 a host gets one quick try, after 6 it is skipped
+
 def http(url, tries=3):
+    host = urllib.parse.urlsplit(url).netloc
+    if time.time() - T0 > FETCH_BUDGET:
+        raise TimeoutError("skipped: this run's time budget for downloads was used up")
+    f = HOST_FAILS.get(host, 0)
+    if f >= 6:
+        raise ConnectionError(f"skipped: {host} kept failing this run")
+    tries, tmo = (1, 10) if f >= 3 else (tries, 20)
     err = None
     for i in range(tries):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=25) as r:
-                return r.read().decode("utf-8", "replace")
+            t1, buf = time.time(), []
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=tmo) as r:
+                while True:   # read in chunks so a server that trickles bytes can't stall the run
+                    chunk = r.read(65536)
+                    if not chunk: break
+                    buf.append(chunk)
+                    if time.time() - t1 > tmo * 3: raise TimeoutError(f"{host} too slow (over {tmo * 3}s)")
+            out = b"".join(buf).decode("utf-8", "replace")
+            HOST_FAILS[host] = 0
+            return out
+        except urllib.error.HTTPError as e:
+            err = e
+            if e.code in (400, 401, 403, 404, 410): raise   # won't fix itself on a retry, and the host is up
         except Exception as e:
             err = e
+        if i < tries - 1:
+            if time.time() - T0 > FETCH_BUDGET: break
             time.sleep(2 * (i + 1))
+    HOST_FAILS[host] = HOST_FAILS.get(host, 0) + 1
     raise err
 
 FRED_CACHE = {}     # last good copy of every FRED series, from the previous published fred_cache.json
@@ -498,7 +524,10 @@ MOCK_BASE = {
     "CSUSHPINSA": 330.0, "GDP": 31000.0, "IHLIDXUSTPITOPHE": 70.0, "IHLIDXUSTPMECO": 67.2, "IHLIDXUSTPMARK": 78.0,
     "IHLIDXUSTPCUSTSERV": 87.5, "IHLIDXUSTPADMIASSI": 92.2, "IHLIDXUSTPHUMARESO": 99.3, "IHLIDXUSTPACCO": 107.5,
     "IHLIDXUSTPBAFI": 107.2, "IHLIDXUSTPLEGA": 125.3, "WTREGEN": 850000.0, "RRPONTSYD": 8.0, "WRESBAL": 3.05e6,
-    "ECBASSETSW": 6.2e6, "WMTSECL1": 2.6e6, "DPSACBW027SBOG": 19900.0, "WLCFLPCL": 9125.0, "DEXCHUS": 6.67, "GDPNOW": 1.6, "DEXUSEU": 1.15, "JPNASSETS": 7.4e6, "THREEFYTP10": 0.95, "USALOLITOAASTSAM": 100.96,
+    "ECBASSETSW": 6.2e6, "WMTSECL1": 2.6e6, "DPSACBW027SBOG": 19900.0, "DPSSCBW027SBOG": 5715.0, "CORALACBS": 0.66, "DRBLACBS": 1.3,
+    "MEDLISPRIUS": 420000.0, "PRIREDCOUUS": 394000.0, "ACTLISCOUUS": 1.08e6, "MSACSR": 9.1, "MORTGAGE30US": 6.6,
+    "BAMLEMCBPIOAS": 1.94, "PFOODINDEXM": 137.0, "TTLCONS": 2.16e6, "PRRESCONS": 8.6e5, "PNRESCONS": 7.4e5,
+    "HOUST": 1300.0, "USCONS": 8300.0, "TRUCKD11": 113.7, "FRGSHPUSM649NCIS": 1.056, "CES4348400001": 1520.0, "WLCFLPCL": 9125.0, "DEXCHUS": 6.67, "GDPNOW": 1.6, "DEXUSEU": 1.15, "JPNASSETS": 7.4e6, "THREEFYTP10": 0.95, "USALOLITOAASTSAM": 100.96,
     "NOCDFSA066MSFRBPHI": -0.4, "NOCDINA066MNFRBNY": 9.9, "PERMIT": 1295.0, "SUBLPDRCSN": 8.8, "STDSAUTO": -2.1,
     "NFCIRISK": -0.53, "NCBEILQ027S": 8.3e7,
     "WSHOBL": 580660.0, "WSHOSHO": 6.47e6, "WLCFLL": 9284.0, "WORAL": 1.0, "SWPT": 146.0, "RPONTSYD": 8.2, "RPONTTLD": 9.5, "RPONMBSD": 1.0,
@@ -508,7 +537,9 @@ MOCK_STEP = {"WALCL": 7, "ICSA": 7, "CCSA": 7, "NFCI": 7, "STLFSI4": 7, "DRCCLAC
              "A091RC1Q027SBEA": 91, "FGRECPT": 91, "GFDEGDQ188S": 91, "FYFSGDA188S": 365,
              "WFRBST01134": 91, "WFRBSB50215": 91, "DRCRELEXFACBS": 91, "DRTSCLCC": 91, "NFCICREDIT": 7,
              "NFCILEVERAGE": 7, "IC4WSA": 7, "TDSP": 91, "BCNSDODNS": 91, "CMDEBT": 91, "GDP": 91,
-             "WTREGEN": 7, "WRESBAL": 7, "ECBASSETSW": 7, "WMTSECL1": 7, "DPSACBW027SBOG": 7, "WLCFLPCL": 7, "GDPNOW": 91, "THREEFYTP10": 7, "SUBLPDRCSN": 91, "STDSAUTO": 91,
+             "WTREGEN": 7, "WRESBAL": 7, "ECBASSETSW": 7, "WMTSECL1": 7, "DPSACBW027SBOG": 7, "DPSSCBW027SBOG": 7, "CORALACBS": 91, "DRBLACBS": 91,
+    "MEDLISPRIUS": 30, "PRIREDCOUUS": 30, "ACTLISCOUUS": 30, "MSACSR": 30, "MORTGAGE30US": 7, "PFOODINDEXM": 30, "TTLCONS": 30, "PRRESCONS": 30, "PNRESCONS": 30,
+    "HOUST": 30, "USCONS": 30, "TRUCKD11": 30, "FRGSHPUSM649NCIS": 30, "CES4348400001": 30, "WLCFLPCL": 7, "GDPNOW": 91, "THREEFYTP10": 7, "SUBLPDRCSN": 91, "STDSAUTO": 91,
              "NFCIRISK": 7, "NCBEILQ027S": 91, "WSHOBL": 7, "WSHOSHO": 7, "WLCFLL": 7, "WORAL": 7, "SWPT": 7,
              "TASACBW027SBOG": 7}
 MOCK_MONTHLY = {"U6RATE", "PSAVERT", "SAHMREALTIME", "CPIAUCSL", "IRLTLT01JPM156N", "LNS14000036",
@@ -539,7 +570,7 @@ def mock_fred(sid, days):
 
 def mock_prices(sym):
     random.seed(sym)
-    p = {"GC=F": 3850, "SI=F": 47, "BTC-USD": 64500, "JPY=X": 152.0, "^MOVE": 104.0, "BZ=F": 93.0, "HG=F": 5.1, "EURUSD=X": 1.12, "CNY=X": 6.67}.get(sym, random.uniform(30, 700))
+    p = {"GC=F": 3850, "SI=F": 47, "BTC-USD": 64500, "JPY=X": 152.0, "^MOVE": 104.0, "BZ=F": 93.0, "HG=F": 5.1, "EURUSD=X": 1.12, "CNY=X": 6.67, "TTF=F": 38.0}.get(sym, random.uniform(30, 700))
     closes, x = [], 1.0
     drift = random.uniform(-0.0012, 0.0012)
     for _ in range(252):
@@ -624,6 +655,9 @@ def fmt(v, unit, signed=False):
     if unit == "net %": return f"{sg}{v:.1f}%"
     if unit == "x": return f"{sg}{v:.2f}x"
     if unit == "$B": return f"{sg}${v:,.1f}B"
+    if unit == "pp": return f"{sg}{v * 100:.1f} pts"
+    if unit == "Mbbl": return f"{sg}{v:,.0f}M bbl"
+    if unit == "eur": return f"{sg}\u20ac{v:,.0f}"
     return f"{sg}{v:.2f}"
 
 def g_level(sid, scale=1.0):
@@ -661,6 +695,10 @@ GAUGES = [
     ("Credit", "Banks tightening credit cards", "DRTSCLCC", g_level("DRTSCLCC"), "net %", "up", 10, 25, "Fed loan officer survey, consumer side."),
     ("Credit", "Banks tightening CRE loans", "SUBLPDRCSN", g_level("SUBLPDRCSN"), "net %", "up", 10, 25, "Fed loan officer survey: office, retail and other commercial property loans."),
     ("Credit", "Banks tightening auto loans", "STDSAUTO", g_level("STDSAUTO"), "net %", "up", 10, 25, "Fed loan officer survey: car loans."),
+    ("Banks", "Small-bank deposits, 3-mo", "DPSSCBW027SBOG", g_change("DPSSCBW027SBOG", 91), "pct", "down", 0.0, -0.02, "Deposits at smaller US banks vs 3 months ago. In 2023 the run hit small and regional banks first."),
+    ("Banks", "Regional banks vs S&P, 3-mo", "X:KRESPY", g_change("X:KRESPY", 91), "pct", "down", -0.05, -0.12, "Regional bank stocks (KRE) relative to the S&P 500. A sharp lag = the market pricing loan losses before they're reported."),
+    ("Banks", "Bank loan charge-offs", "CORALACBS", g_level("CORALACBS"), "%", "up", 0.8, 1.2, "Share of all bank loans written off as losses (quarterly, annualized). 2009 peaked near 3%."),
+    ("Banks", "Business loan delinquency", "DRBLACBS", g_level("DRBLACBS"), "%", "up", 1.5, 2.5, "Bank business loans 30+ days late (quarterly). Where private-credit-style borrowers show up first in bank data."),
     ("Banks", "Bank deposits, 3-mo", "DPSACBW027SBOG", g_change("DPSACBW027SBOG", 91), "pct", "down", 0.0, -0.02, "All US bank deposits vs 3 months ago. A drop is how the 2023 bank runs first showed up."),
     ("Banks", "Fed discount window loans", "WLCFLPCL", g_level("WLCFLPCL", 0.001), "$B", "up", 8, 25, "Emergency borrowing by banks from the Fed (primary credit). Normally a few billion; it hit $153B in March 2023."),
     ("Conditions", "Chicago Fed financial conditions", "NFCI", g_level("NFCI"), "", "up", -0.3, 0.0, "Above 0 = tighter than average."),
@@ -672,18 +710,40 @@ GAUGES = [
     ("Conditions", "VIX curve (1-mo vs 3-mo)", "X:VIXT", g_level("X:VIXT"), "x", "up", 0.95, 1.0, "Above 1.0 = inverted: traders paying up for protection right now. Often leads selloffs."),
     ("Conditions", "Market breadth, 3-mo", "X:BREADTH", g_change("X:BREADTH", 90), "pct", "down", -0.03, -0.06, "Equal-weight vs cap-weight S&P (RSP vs SPY). Falling = fewer stocks carrying the index."),
     ("Dollar & oil", "Broad dollar, 3-mo change", "DTWEXBGS", g_change("DTWEXBGS", 90), "pct", "up", 0.02, 0.04, "A fast-rising dollar squeezes global dollar borrowers."),
-    ("Dollar & oil", "Chinese yuan, 3-mo change", "X:CNY", g_change("X:CNY", 91), "pct", "up", 0.02, 0.04, "Yuan per dollar vs 3 months ago. A fast rise means China is letting its currency fall: the 2015 shock channel."),
+    ("Global", "Chinese yuan, 3-mo change", "X:CNY", g_change("X:CNY", 91), "pct", "up", 0.02, 0.04, "Yuan per dollar vs 3 months ago. A fast rise means China is letting its currency fall: the 2015 shock channel."),
     ("Dollar & oil", "Brent crude", "DCOILBRENTEU", g_level("DCOILBRENTEU"), "$", "up", 85, 100, "War and supply strain. Feeds inflation."),
+    ("Global", "Emerging-market corporate spread", "BAMLEMCBPIOAS", g_level("BAMLEMCBPIOAS"), "%", "up", 2.5, 3.5, "Extra yield on emerging-market company bonds. Weaker countries crack first when the dollar is strong."),
+    ("Global", "European natural gas (TTF)", "X:TTF", g_level("X:TTF"), "eur", "up", 50, 80, "Euros per MWh. Europe's energy shock channel; it hit 340 in 2022. Hits France and Germany hardest."),
+    ("Global", "Global food prices, 1 yr", "PFOODINDEXM", g_change("PFOODINDEXM", 365), "pct", "up", 0.08, 0.15, "IMF world food price index vs a year ago (monthly). Food spikes drive unrest and inflation abroad."),
+    ("Global", "Strategic Petroleum Reserve", "X:SPR", g_level("X:SPR", 0.001), "Mbbl", "down", 350, 300, "America's emergency oil stock. It peaked at 727M bbl in 2009. Below 300M, there's little left to cushion the next supply shock."),
     ("Europe", "Euro area stress (ECB CISS)", "X:CISS_EA", g_level("X:CISS_EA"), "", "up", 0.15, 0.35, "The ECB's own systemic stress index, 0 to 1, across bonds, stocks, money markets, FX and banks. 2011-12 peaked near 0.7; 2022 near 0.35."),
     ("Europe", "France stress (ECB CISS)", "X:CISS_FR", g_level("X:CISS_FR"), "", "up", 0.15, 0.35, "The same stress index for France alone. Daily, so it moves before the monthly bond-spread data."),
     ("Europe", "France vs Germany 10-yr spread", "X:FRDE", g_level("X:FRDE"), "pts", "up", 0.9, 1.5, "Extra yield investors demand to hold French debt over German. It peaked near 1.9 pts in late 2011."),
     ("Europe", "Italy vs Germany 10-yr spread", "X:ITDE", g_level("X:ITDE"), "pts", "up", 1.75, 2.5, "The 2011 crisis gauge. It peaked near 5.5 pts in November 2011."),
     ("Europe", "Euro vs dollar, 3-mo", "X:EUR", g_change("X:EUR", 91), "pct", "down", -0.03, -0.06, "A falling euro makes Europe's dollar debts harder to roll over. A strong dollar is how US stress gets exported to Europe."),
     ("Growth", "GDPNow, this quarter", "GDPNOW", g_level("GDPNOW"), "%", "down", 1.0, 0.0, "Atlanta Fed's running estimate of this quarter's GDP growth, annualized. Below 0 = the economy shrinking now, not just warning signs."),
+    ("Growth", "ISM manufacturing PMI", "X:ISM", g_level("X:ISM"), "", "down", 50, 47.5, "The classic factory survey. Above 50 = expanding; below 47.5 has tended to line up with a shrinking overall economy."),
+    ("Growth", "ISM manufacturing new orders", "X:ISMNO", g_level("X:ISMNO"), "", "down", 50, 47, "Orders lead production. The most forward-looking piece of the ISM."),
+    ("Growth", "ISM services PMI", "X:ISMSVC", g_level("X:ISMSVC"), "", "down", 50, 48, "Services are most of the economy. Below 50 is rare outside recessions."),
     ("Growth", "OECD leading indicator", "USALOLITOAASTSAM", g_level("USALOLITOAASTSAM"), "", "down", 100.0, 99.0, "Free stand-in for the Conference Board LEI. 100 = trend growth; below and falling warns of recession."),
     ("Growth", "Philly Fed new orders", "NOCDFSA066MSFRBPHI", g_level("NOCDFSA066MSFRBPHI"), "", "down", 0, -10, "Factory new orders in the Philadelphia district. Below 0 = shrinking. A free ISM proxy."),
     ("Growth", "NY Fed new orders", "NOCDINA066MNFRBNY", g_level("NOCDINA066MNFRBNY"), "", "down", 0, -10, "Factory new orders in New York State. Below 0 = shrinking."),
     ("Growth", "Building permits, 1 yr", "PERMIT", g_change("PERMIT", 365), "pct", "down", -0.05, -0.15, "Housing permits vs a year ago. Housing usually turns before the economy does."),
+    ("Housing", "Home prices, 1 yr (Case-Shiller)", "CSUSHPINSA", g_change("CSUSHPINSA", 365), "pct", "down", 0.0, -0.03, "National home prices vs a year ago (2-month lag). Falling prices hit the wealthy top of the K-shaped economy."),
+    ("Housing", "Listing prices, 1 yr (Realtor.com)", "MEDLISPRIUS", g_change("MEDLISPRIUS", 365), "pct", "down", -0.01, -0.04, "Median asking price vs a year ago. Moves a couple of months before Case-Shiller."),
+    ("Housing", "Price-cut share of listings, 1-yr change", "X:PRICECUT", lambda S, t: (at(S["X:PRICECUT"], t) - at(S["X:PRICECUT"], t - days(365))) if num(at(S["X:PRICECUT"], t), at(S["X:PRICECUT"], t - days(365))) else None,
+        "pp", "up", 0.02, 0.05, "Share of homes for sale with a price cut, vs a year ago. Rising = sellers giving in."),
+    ("Housing", "Homes for sale, 1 yr", "ACTLISCOUUS", g_change("ACTLISCOUUS", 365), "pct", "up", 0.10, 0.25, "Active listings vs a year ago. Inventory piling up is how price declines start."),
+    ("Housing", "New homes for sale, months' supply", "MSACSR", g_level("MSACSR"), "", "up", 8.0, 9.5, "Months it would take to sell builders' inventory. About 6 is balanced; it hit 12 in 2008-09."),
+    ("Housing", "30-yr mortgage rate", "MORTGAGE30US", g_level("MORTGAGE30US"), "%", "up", 6.75, 7.5, "Freddie Mac weekly average. Higher rates shrink what buyers can pay."),
+    ("Construction & freight", "Construction spending, 1 yr", "TTLCONS", g_change("TTLCONS", 365), "pct", "down", 0.0, -0.04, "All US construction, public and private, vs a year ago (not inflation adjusted)."),
+    ("Construction & freight", "Home building spending, 1 yr", "PRRESCONS", g_change("PRRESCONS", 365), "pct", "down", -0.03, -0.10, "Private residential construction vs a year ago."),
+    ("Construction & freight", "Business building spending, 1 yr", "PNRESCONS", g_change("PNRESCONS", 365), "pct", "down", 0.0, -0.05, "Private nonresidential construction vs a year ago. Data centers are inside this, so it can look fine while offices, stores and warehouses shrink."),
+    ("Construction & freight", "Housing starts, 1 yr", "HOUST", g_change("HOUST", 365), "pct", "down", -0.05, -0.15, "New homes started vs a year ago. Permits lead, starts confirm."),
+    ("Construction & freight", "Construction jobs, 6-mo", "USCONS", g_change("USCONS", 182), "pct", "down", 0.0, -0.01, "Construction employment vs 6 months ago. Builders cut crews before the spending data turns."),
+    ("Construction & freight", "Truck tonnage, 1 yr", "TRUCKD11", g_change("TRUCKD11", 365), "pct", "down", -0.02, -0.05, "Freight hauled by truck (American Trucking Associations). Construction materials are a big share."),
+    ("Construction & freight", "Cass freight shipments, 1 yr", "FRGSHPUSM649NCIS", g_change("FRGSHPUSM649NCIS", 365), "pct", "down", -0.03, -0.08, "Shipments across all freight modes. Long-running recession tell."),
+    ("Construction & freight", "Trucking jobs, 1 yr", "CES4348400001", g_change("CES4348400001", 365), "pct", "down", -0.01, -0.03, "Truck transportation employment vs a year ago."),
     ("Labor", "Sahm rule", "SAHMREALTIME", g_level("SAHMREALTIME"), "", "up", 0.3, 0.5, "0.5 or higher has historically meant recession."),
     ("Labor", "Initial jobless claims", "ICSA", g_level("ICSA", 0.001), "k", "up", 250, 300, "Weekly layoffs."),
     ("Labor", "Continuing claims", "CCSA", g_level("CCSA", 1e-6), "M", "up", 1.95, 2.1, "How hard it is to land the next job."),
@@ -1324,6 +1384,85 @@ def eu_spreads(S):
              note="Daily Italy, France and Germany yields didn't load, so the Euro stress spreads use FRED's monthly averages, which run a few weeks behind")
     sp = lambda a: join(src[a], src["DE"], lambda x, y: x - y)
     return dict(it=sp("IT"), fr=sp("FR"), src=label)
+
+# ISM Manufacturing and Services PMI. ISM pulled its data from FRED in 2016, so we read the monthly headline numbers
+# from ISM's public report pages and keep our own history in ism.json (published with the site).
+ISM_KEYS = {"mfg": ("pmi", r"Manufacturing PMI(?:®|&reg;|&#174;)?\s*(?:registered|at)\s*([\d.]+)"),
+            "mfg_no": ("pmi", r"New Orders Index\s*(?:registered|was at|came in at|at)\s*([\d.]+)"),
+            "svc": ("services", r"Services PMI(?:®|&reg;|&#174;)?\s*(?:registered|at)\s*([\d.]+)")}
+MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+
+def ism():
+    """dict key -> [(date, value)] for mfg, mfg_no (new orders), svc. Dates are the 1st of the survey month."""
+    if MOCK:
+        random.seed("ism"); out = {}
+        for k, b in (("mfg", 52.0), ("mfg_no", 53.0), ("svc", 53.5)):
+            out[k] = [(dt.date(TODAY.year - (1 if TODAY.month - i <= 0 else 0), (TODAY.month - i - 1) % 12 + 1, 1), b + random.gauss(0, 1.5)) for i in range(24, 0, -1)]
+        for k in out: hlog("ISM", k, True, out[k][-1][0], n=len(out[k]))
+        return out
+    store = {}
+    if REPO and "/" in REPO:
+        owner, repo = REPO.split("/", 1)
+        try: store = json.loads(http(f"https://{owner.lower()}.github.io/{repo}/ism.json", tries=1)) or {}
+        except Exception: store = {}
+    seed = {"mfg": {"2026-10": 55.5, "2026-11": 55.4}, "mfg_no": {"2026-10": 55.5, "2026-11": 56.9}, "svc": {}}   # from ISM's Dec 1, 2026 release
+    store = {k: {**seed[k], **dict(store.get(k) or {})} for k in ISM_KEYS}
+    y, m = TODAY.year, TODAY.month
+    for back in (1, 2):                     # last month's report, then the one before (reports come out the 1st-3rd business day)
+        mm, yy = m - back, y
+        if mm <= 0: mm, yy = mm + 12, y - 1
+        tag = f"{yy}-{mm:02d}"
+        if all(tag in store[k] for k in ISM_KEYS): continue
+        for page in ("pmi", "services"):
+            try:
+                h = http(f"https://www.ismworld.org/supply-management-news-and-reports/reports/ism-report-on-business/{page}/{MONTHS[mm - 1]}/", tries=1)
+            except Exception as e:
+                print(f"ISM {page} {tag}: {e}"); continue
+            if str(yy) not in h[:200000]: continue          # the page still shows last year's report for this month
+            txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", h))
+            for k, (pg, rx) in ISM_KEYS.items():
+                if pg != page or tag in store[k]: continue
+                mt = re.search(rx, txt, re.I)
+                if mt:
+                    try:
+                        v = float(mt.group(1))
+                        if 25 < v < 80: store[k][tag] = v
+                    except ValueError: pass
+    out = {}
+    for k in ISM_KEYS:
+        ser_ = sorted((dt.date(int(t[:4]), int(t[5:7]), 1), v) for t, v in store[k].items())
+        out[k] = ser_
+        hlog("ISM", {"mfg": "Manufacturing PMI", "mfg_no": "Manufacturing new orders", "svc": "Services PMI"}[k],
+             bool(ser_), ser_[-1][0] if ser_ else None, n=len(ser_), note="" if ser_ else "report page didn't parse")
+    ISM_STORE.update({k: {f"{d_.year}-{d_.month:02d}": v for d_, v in out[k]} for k in out})
+    return out
+ISM_STORE = {}
+
+# EIA weekly Strategic Petroleum Reserve stocks (thousand barrels). Not on FRED; parsed from EIA's history table.
+def eia_spr():
+    name = "Strategic Petroleum Reserve"
+    if MOCK:
+        out = [(TODAY - days(7 * k), 400000 - 1000 * (60 - k) * 2.2) for k in range(60, -1, -1)]
+        hlog("EIA", name, True, out[-1][0], n=len(out)); return out
+    try:
+        h = http("https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx?n=PET&s=WCSSTUS1&f=W", tries=2)
+        out = []
+        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", h, re.S | re.I):
+            cells = [re.sub(r"<[^>]+>|&nbsp;", "", c).strip() for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)]
+            if not cells or not re.match(r"^\d{4}-[A-Za-z]{3}$", cells[0]): continue
+            yr = int(cells[0][:4])
+            for k in range(1, len(cells) - 1, 2):
+                dmd, val = cells[k], cells[k + 1].replace(",", "")
+                if re.match(r"^\d{2}/\d{2}$", dmd) and re.match(r"^\d+(\.\d+)?$", val):
+                    m, dd = int(dmd[:2]), int(dmd[3:])
+                    y = yr - 1 if (cells[0][5:].lower() == "jan" and m == 12) else yr
+                    try: out.append((dt.date(y, m, dd), float(val)))
+                    except ValueError: pass
+        out = sorted(set(out))[-260:]
+        hlog("EIA", name, bool(out), out[-1][0] if out else None, n=len(out), note="" if out else "table didn't parse")
+        return out
+    except Exception as e:
+        print(f"EIA SPR failed: {e}"); hlog("EIA", name, False, note=str(e)[:90]); return []
 
 # ECB Composite Indicator of Systemic Stress (CISS): daily, free, no key
 def ecb_ciss(area):
@@ -2015,7 +2154,7 @@ def stale_limit(src, name, S):
         if name == "GDPNOW": return 140           # quarterly nowcast; a new quarter's estimate starts ~4 weeks into the quarter
         if name.startswith("IHLIDX"): return 30   # Indeed: daily index, but FRED posts it weekly with a 1-2 week lag (longer on holidays)
         return 14 if g <= 1.5 else 28 if g <= 8 else 100 if g <= 40 else int(g * 2.5 + 30)
-    return {"Yahoo": 7, "CFTC": 14, "DefiLlama": 5, "Treasury": 75, "ECB": 10}.get(src)
+    return {"Yahoo": 7, "CFTC": 14, "DefiLlama": 5, "Treasury": 75, "ECB": 10, "EIA": 16, "ISM": 70}.get(src)
 
 FEED_NAMES = {"DTWEXBGS": "Broad dollar index", "DGS10": "10-yr Treasury yield", "BAMLH0A0HYM2": "Junk bond spread",
               "BAMLH0A3HYC": "CCC bond spread", "SOFR": "SOFR repo rate", "IORB": "Fed reserve rate (IORB)", "DFF": "Fed funds rate",
@@ -2026,7 +2165,14 @@ FEED_NAMES = {"DTWEXBGS": "Broad dollar index", "DGS10": "10-yr Treasury yield",
               "IRLTLT01ITM156N": "Italy 10-yr yield", "IRLTLT01FRM156N": "France 10-yr yield", "IRLTLT01DEM156N": "Germany 10-yr yield",
               "EUFN": "European financials ETF", "EURUSD=X": "Euro vs dollar", "SWPT": "Fed swap lines",
               "WMTSECL1": "Foreign central banks' Treasuries", "DPSACBW027SBOG": "Bank deposits", "WLCFLPCL": "Fed discount window",
-              "DEXCHUS": "Chinese yuan (backup)", "CNY=X": "Chinese yuan", "GDPNOW": "Atlanta Fed GDPNow"}
+              "DEXCHUS": "Chinese yuan (backup)", "CNY=X": "Chinese yuan", "GDPNOW": "Atlanta Fed GDPNow",
+              "DPSSCBW027SBOG": "Small-bank deposits", "CORALACBS": "Bank charge-offs", "DRBLACBS": "Business loan delinquency",
+              "MEDLISPRIUS": "Listing prices", "PRIREDCOUUS": "Price-cut listings", "ACTLISCOUUS": "Homes for sale",
+              "MSACSR": "New-home supply", "MORTGAGE30US": "Mortgage rate", "BAMLEMCBPIOAS": "EM corporate spread",
+              "PFOODINDEXM": "Global food prices", "TTF=F": "European natural gas",
+              "TTLCONS": "Construction spending", "PRRESCONS": "Home building spending", "PNRESCONS": "Business building spending",
+              "HOUST": "Housing starts", "USCONS": "Construction jobs", "TRUCKD11": "Truck tonnage", "FRGSHPUSM649NCIS": "Cass freight",
+              "CES4348400001": "Trucking jobs"}
 
 def health_report(S, dj):
     probs, n_ok = [], 0
@@ -2579,13 +2725,13 @@ def html_health(d):
 # =========================================================================== build
 
 NEW_IDS = ["WSHOBL", "WSHOSHO", "WLCFLL", "WORAL", "SWPT", "RPONTSYD", "RPONTTLD", "RPONMBSD", "SOFR99", "TASACBW027SBOG", "T5YIFR"]
+LONG_IDS = ["BCNSDODNS", "CMDEBT", "CSUSHPINSA", "GDP", "NCBEILQ027S"]
 FRED_IDS = sorted(({g[2] for g in GAUGES} | {"IORB", "FGRECPT", "DFF", "WALCL", "DGS2", "DEXJPUS", "IRLTLT01JPM156N",
     "WFRBST01134", "WFRBSB50215", "LNS14000036", "CES6054150001", "USINFO", "TEMPHELPS", "JTSQUR",
     "CUSR0000SAF11", "CUSR0000SAH1", "CUSR0000SEHF01", "CUSR0000SAS4", "AHETPI", "UMCSENT", "DRCRELEXFACBS", "BAMLH0A3HYC",
     "RIFSPPFAAD90NB", "DTB3", "IC4WSA", "JTSLDR", "IHLIDXUS", "TDSP", "WTREGEN", "RRPONTSYD", "WRESBAL", "ECBASSETSW", "DEXUSEU",
     "JPNASSETS", "THREEFYTP10", "USALOLITOAASTSAM", "NOCDFSA066MSFRBPHI", "NOCDINA066MNFRBNY", "PERMIT", "SUBLPDRCSN",
-    "STDSAUTO", "NFCIRISK"} | {w[0] for w in WHITE_COLLAR} | {fid for _, fid in EU_YIELDS.values()} | {"DEXCHUS"}) - {"X:CP", "X:CCCHY", "X:VIXT", "X:BREADTH", "X:EBP", "X:CNY", "X:CISS_EA", "X:CISS_FR", "X:FRDE", "X:ITDE", "X:EUR"})
-LONG_IDS = ["BCNSDODNS", "CMDEBT", "CSUSHPINSA", "GDP", "NCBEILQ027S"]
+    "STDSAUTO", "NFCIRISK"} | {w[0] for w in WHITE_COLLAR} | {fid for _, fid in EU_YIELDS.values()} | {"DEXCHUS", "PRIREDCOUUS"}) - {g[2] for g in GAUGES if g[2].startswith("X:")} - set(LONG_IDS))
 
 def build():
     FRED_CACHE.update(load_fred_cache())
@@ -2597,7 +2743,7 @@ def build():
     S.update({i: fred(i, days=26000) for i in LONG_IDS})
     P = {sym: prices(sym) for sym in ["JPY=X", "SPY", "RSP", "^VIX", "^VIX3M", "^MOVE", "BIZD", "KRE", "GC=F", "SI=F", "BTC-USD", "GLD", "SLV", "GDX",
                                       "QQQ", "IWM", "TLT", "DBC", "HYG", "XLU", "XLE", "HG=F", "VT", "BZ=F", "OWL", "ARES", "APO", "BX",
-                                      "BKLN", "NVDA", "SMH", "ORCL", "CRWV", "EUFN", "BNP.PA", "GLE.PA", "ACA.PA", "EURUSD=X", "CNY=X"]}
+                                      "BKLN", "NVDA", "SMH", "ORCL", "CRWV", "EUFN", "BNP.PA", "GLE.PA", "ACA.PA", "EURUSD=X", "CNY=X", "TTF=F"]}
     ser = lambda sym: (P.get(sym) or {}).get("series") or []
     # derived series
     S["X:CP"] = join(S["RIFSPPFAAD90NB"], S["DTB3"], lambda a, b: (a - b) * 100)
@@ -2610,6 +2756,12 @@ def build():
     eur = ser("EURUSD=X")
     S["X:EUR"] = eur if eur and (TODAY - eur[-1][0]).days <= 7 else S.get("DEXUSEU") or []
     S["X:CISS_EA"], S["X:CISS_FR"] = ecb_ciss("U2"), ecb_ciss("FR")
+    S["X:SPR"] = eia_spr()
+    im_ = ism()
+    S["X:ISM"], S["X:ISMNO"], S["X:ISMSVC"] = im_.get("mfg", []), im_.get("mfg_no", []), im_.get("svc", [])
+    S["X:TTF"] = ser("TTF=F")
+    S["X:KRESPY"] = join(ser("KRE"), ser("SPY"), lambda a, b: a / b)
+    S["X:PRICECUT"] = join(S.get("PRIREDCOUUS") or [], S.get("ACTLISCOUUS") or [], lambda a, b: a / b if b else None)
     eu = eu_spreads(S)
     S["X:FRDE"], S["X:ITDE"] = eu["fr"], eu["it"]
     hlog("Fed", "Excess bond premium", bool(S["X:EBP"]), last(S["X:EBP"])[0])
@@ -2631,6 +2783,7 @@ def build():
                        else "No fresh data. Counted as YELLOW until data returns")
     calc = regime_from(core, S, TODAY); calc_prev = regime_from(core_prev, S, MONTH_AGO)
     shist = stress_history(S, P, core, calc)
+    sell = selloff_read(S, P, core)
     override = ""
     if os.path.exists("regime_override.txt"):
         for line in open("regime_override.txt"):
@@ -2849,7 +3002,7 @@ def build():
 
     os.makedirs(OUT, exist_ok=True)
     d = dict(trig=trig, ball=ball, facility=facility, grid=gr, mvote=mvote, kiss=kz, pf=pf, pos=pos, cal=cal, track=track, health=health,
-             regime=regime, calc=calc, calc_prev=calc_prev, override=override, core=core, reds=reds, yels=yels, shist=shist,
+             regime=regime, calc=calc, calc_prev=calc_prev, override=override, core=core, reds=reds, yels=yels, shist=shist, sell=sell,
              reds_prev=reds_prev, gauges=gauges, pivots=pivots, npiv=npiv, caps=caps, ncap=ncap, capitulation=capitulation,
              fp=fp, fed_light=core[-1], fedodds=fedodds, polys=polys, rwatch=rwatch, rwatch_prev=rwatch_prev, lstate=lstate, ltone=ltone, lstate_prev=lstate_prev, liq_rows=liq_rows, bottoms=bottoms,
              nb_conf=nb_conf, nb_bot=nb_bot, howell=howell, guards=guards, lead=lead, liq_ok=liq_ok, usd_ok=usd_ok, ms=ms, jb=jb, bu=bu, weeks=weeks, dj=dj, lay=lay, wc=wc, wc_all=wc_all, hard=hard, ratios=ratios, watch=watch, off=off)
@@ -2861,6 +3014,7 @@ def build():
     run_alerts(prev_hist[-1] if prev_hist else None, snap)
     hist = save_history(prev_hist, snap)
     json.dump(hist, open(os.path.join(OUT, "history.json"), "w"), separators=(",", ":"))
+    json.dump(ISM_STORE, open(os.path.join(OUT, "ism.json"), "w"), separators=(",", ":"))
     json.dump({"saved": NOW.isoformat(timespec="seconds"), "s": {k: cache_pack(v) for k, v in FRED_GOT.items() if v}},
               open(os.path.join(OUT, "fred_cache.json"), "w"), separators=(",", ":"))
     open(os.path.join(OUT, "index.html"), "w").write(render(d))
@@ -3225,11 +3379,60 @@ PLAIN = {
         "This spread was the center of the 2011 euro crisis.", "Italy-Germany spread"),
     "Euro vs dollar, 3-mo": ("europe", "fast", "The euro is sliding against the dollar", "The euro is weakening",
         "A strong dollar squeezes Europe's dollar borrowers. That's how US stress reaches Europe.", "Euro vs dollar"),
+    "Small-bank deposits, 3-mo": ("banks", "fast", "Money is leaving smaller banks", "Small-bank deposits are shrinking",
+        "In 2023 the run hit small and regional banks first.", "Small-bank deposits"),
+    "Regional banks vs S&P, 3-mo": ("banks", "fast", "Regional banks are breaking down", "Regional banks are lagging",
+        "The market usually prices loan losses before banks report them.", "Regional banks vs S&P"),
+    "Bank loan charge-offs": ("banks", "fast", "Bank loan losses are surging", "Bank loan losses are rising",
+        "Write-offs are defaults showing up in bank results.", "Loan charge-offs"),
+    "Business loan delinquency": ("banks", "fast", "Businesses are falling behind on loans", "Business loans are slipping",
+        "Late business loans are the bank-side read on the borrowers private credit also lends to.", "Business loan delinquency"),
+    "Home prices, 1 yr (Case-Shiller)": ("housing", "fast", "Home prices are falling", "Home prices have stalled",
+        "Housing is most families' biggest asset. Falling prices squeeze spending, especially at the top of the K.", "Home prices"),
+    "Listing prices, 1 yr (Realtor.com)": ("housing", "fast", "Asking prices are dropping", "Asking prices are slipping",
+        "Asking prices lead the official home price data by a couple of months.", "Listing prices"),
+    "Price-cut share of listings, 1-yr change": ("housing", "fast", "Sellers are slashing prices", "More sellers are cutting prices",
+        "Price cuts are the first sign sellers are giving in.", "Price cuts"),
+    "Homes for sale, 1 yr": ("housing", "fast", "Unsold homes are piling up", "Housing inventory is building",
+        "Inventory piling up is how price declines start.", "Homes for sale"),
+    "New homes for sale, months' supply": ("housing", "fast", "Builders are stuck with unsold homes", "Builders' inventory is high",
+        "Builders cut prices and construction when this runs high. It hit 12 months in 2008-09.", "New-home supply"),
+    "30-yr mortgage rate": ("housing", "fast", "Mortgage rates are crushing affordability", "Mortgage rates are high",
+        "Higher rates shrink what buyers can pay.", "Mortgage rate"),
+    "Emerging-market corporate spread": ("global", "fast", "Emerging markets are cracking", "Emerging markets are under strain",
+        "Weaker countries crack first when the dollar is strong. Their defaults come back to US and European lenders.", "EM spread"),
+    "European natural gas (TTF)": ("europe", "fast", "Europe is in an energy crunch", "European energy prices are rising",
+        "Expensive gas hits Europe's industry and budgets, France and Germany hardest.", "Euro gas"),
+    "Global food prices, 1 yr": ("global", "fast", "World food prices are spiking", "World food prices are rising",
+        "Food spikes drive inflation and unrest in poorer countries.", "Food prices"),
+    "Strategic Petroleum Reserve": ("energy", "slow", "", "", "", "emergency oil reserve {v}"),
+    "ISM manufacturing PMI": ("growth", "fast", "Factories are contracting", "Factory activity is stalling",
+        "The ISM survey of purchasing managers is the market's favorite read on the real economy.", "ISM manufacturing"),
+    "ISM manufacturing new orders": ("growth", "fast", "Factory orders are drying up", "Factory orders are slowing",
+        "New orders lead production by a few months.", "ISM new orders"),
+    "ISM services PMI": ("growth", "fast", "The service economy is contracting", "Services are stalling",
+        "Services are most of the economy. A sub-50 reading is rare outside recessions.", "ISM services"),
+    "Construction spending, 1 yr": ("construction", "fast", "Construction is shrinking", "Construction is stalling",
+        "Construction drives jobs, materials and trucking. When it turns, the slowdown spreads.", "Construction spending"),
+    "Home building spending, 1 yr": ("construction", "fast", "Home building is falling", "Home building is slowing",
+        "Residential construction usually turns first in a downturn.", "Home building"),
+    "Business building spending, 1 yr": ("construction", "fast", "Business construction is falling", "Business construction is slowing",
+        "Data centers have been masking weakness in offices, stores and warehouses.", "Business building"),
+    "Housing starts, 1 yr": ("construction", "fast", "Housing starts are dropping", "Housing starts are slowing",
+        "Fewer starts means fewer construction jobs in the months ahead.", "Housing starts"),
+    "Construction jobs, 6-mo": ("construction", "fast", "Construction jobs are being cut", "Construction hiring has stalled",
+        "Builders cut crews early in a slowdown.", "Construction jobs"),
+    "Truck tonnage, 1 yr": ("freight", "fast", "Trucking volumes are falling", "Trucking volumes are soft",
+        "Freight falls before the rest of the economy.", "Truck tonnage"),
+    "Cass freight shipments, 1 yr": ("freight", "fast", "Freight shipments are shrinking", "Freight shipments are soft",
+        "A long-running recession tell.", "Cass freight"),
+    "Trucking jobs, 1 yr": ("freight", "fast", "Trucking jobs are being cut", "Trucking jobs are slipping",
+        "Trucking layoffs follow freight volumes.", "Trucking jobs"),
     "Federal interest / receipts": ("fiscal", "slow", "", "", "", "interest eats {v} of tax revenue"),
     "Federal deficit, % of GDP": ("fiscal", "slow", "", "", "", "deficit {v} of GDP"),
     "Federal debt, % of GDP": ("fiscal", "slow", "", "", "", "federal debt {v} of GDP"),
 }
-THEME_ORDER = ["dollar", "credit", "funding", "banks", "europe", "foreign", "fear", "rates", "japan", "china", "fed", "labor", "lending", "conditions",
+THEME_ORDER = ["dollar", "credit", "funding", "banks", "europe", "foreign", "housing", "construction", "freight", "global", "fear", "rates", "japan", "china", "fed", "labor", "lending", "conditions",
                "curve", "growth", "households", "inflation", "energy", "leverage", "fiscal"]
 
 def briefing(d):
@@ -3458,7 +3661,38 @@ WSORT_JS = """<script>(function(){
 SRC_LABEL = {"X:CISS_EA": "ECB CISS, euro area", "X:CISS_FR": "ECB CISS, France", "X:FRDE": "Stooq daily or FRED monthly 10-yr yields",
              "X:ITDE": "Stooq daily or FRED monthly 10-yr yields", "X:CNY": "Yahoo CNY=X (FRED DEXCHUS backup)", "X:EUR": "Yahoo EURUSD=X (FRED DEXUSEU backup)",
              "WMTSECL1": "FRED WMTSECL1 (NY Fed custody, weekly)", "DPSACBW027SBOG": "FRED DPSACBW027SBOG (weekly)",
-             "WLCFLPCL": "FRED WLCFLPCL (Fed H.4.1, weekly)", "GDPNOW": "FRED GDPNOW (Atlanta Fed)"}
+             "WLCFLPCL": "FRED WLCFLPCL (Fed H.4.1, weekly)", "GDPNOW": "FRED GDPNOW (Atlanta Fed)",
+             "X:SPR": "EIA weekly SPR stocks (WCSSTUS1)", "X:TTF": "Yahoo TTF=F (Dutch TTF front month)", "X:KRESPY": "Yahoo KRE / SPY",
+             "X:PRICECUT": "FRED PRIREDCOUUS / ACTLISCOUUS (Realtor.com)",
+             "X:ISM": "ISM Report On Business (ismworld.org), monthly", "X:ISMNO": "ISM Report On Business (ismworld.org), monthly",
+             "X:ISMSVC": "ISM Services Report On Business (ismworld.org), monthly", "CSUSHPINSA": "FRED CSUSHPINSA (S&P Cotality Case-Shiller)"}
+
+def selloff_read(S, P, core):
+    """Is any selloff orderly (stocks down, plumbing calm) or disorderly (spreads, funding and fear blowing out)?"""
+    def off(sym):
+        p = P.get(sym) or {}
+        return p["price"] / p["high52"] - 1 if num(p.get("price"), p.get("high52")) and p["high52"] else None
+    spy, qqq = off("SPY"), off("QQQ")
+    hy, hy1 = at(S["BAMLH0A0HYM2"], TODAY), at(S["BAMLH0A0HYM2"], TODAY - days(30))
+    vix = at(S["VIXCLS"], TODAY)
+    fund = next((l.get("held") or l["st"] for l in core if l["key"] == "funding"), N)
+    if not num(spy, hy, hy1, vix): return None
+    dhy = hy - hy1
+    worst_dd = min(spy, qqq if num(qqq) else spy)
+    trip = "It turns disorderly if junk spreads jump 0.75+ pts in a month, VIX tops 35, or the Funding light goes red."
+    move = f'S&P {pct(spy)} and Nasdaq {pct(qqq) if num(qqq) else "n/a"} from their highs'
+    if worst_dd > -0.05:
+        return dict(st=G, title="No real selloff", text=f"{move}. Nothing to judge yet.")
+    bad = [x for x, c in [(f"junk spreads +{dhy:.2f} pts in a month", dhy >= 0.75 or hy >= 5.5), (f"VIX {vix:.0f}", vix >= 35),
+                          ("bank funding under stress", fund == R)] if c]
+    if bad:
+        return dict(st=R, title="Disorderly", text=f"{move}, and the plumbing is breaking: {', '.join(bad)}. This is how deflations turn into crashes.")
+    warn = [x for x, c in [(f"junk spreads +{dhy:.2f} pts in a month", dhy >= 0.4), (f"VIX {vix:.0f}", vix >= 27),
+                           ("bank funding a bit tight", fund == Y)] if c]
+    if warn:
+        return dict(st=Y, title="Orderly, but getting messy", text=f"{move}. Strain is showing: {', '.join(warn)}. {trip}")
+    return dict(st=G, title="Orderly so far", text=f"{move}, but junk spreads moved only {dhy:+.2f} pts in a month, VIX is {vix:.0f} and bank funding is calm. "
+                                                    f"That fits a controlled deflation, not a crash. {trip}")
 
 def stress_history(S, P, core, regime):
     """Weekly crisis pressure for the last 12 months: points (red 2, yellow 1, of 12), regime, Fed moves."""
@@ -3474,6 +3708,11 @@ def stress_history(S, P, core, regime):
         ev = ("hike" if f0 - f1 >= 0.15 else "cut" if f0 - f1 <= -0.15 else "") if num(f0, f1) else ""
         out.append(dict(t=t, pts=pts, reg=reg, ev=ev))
     return out
+
+def sell_html(x):
+    if not x: return ""
+    return (f'<div class="sell s-{TONE[x["st"]]}"><span class="sk">Orderly or disorderly?</span>'
+            f'<b>{E(x["title"])}</b><p>{E(x["text"])}</p></div>')
 
 def stress_chart(h):
     if not h: return ""
@@ -3502,6 +3741,91 @@ def stress_chart(h):
             f'<line x1="0" y1="{base + 0.5}" x2="{W}" y2="{base + 0.5}" stroke="var(--line)"/>{"".join(bars)}{"".join(marks)}{"".join(labels)}</svg>'
             f'<p class="fine muted">Each bar is a week. Taller = more crisis lights lit (red counts 2, yellow 1, out of 12). Color = the regime that week.'
             f'{" &#9650; Fed hike &#9660; Fed cut." if has_ev else ""}</p></div>')
+
+# =========================================================================== collapsible sections
+# Every section becomes a tap-to-open block whose header shows the name, a one-line summary and the section's
+# stress color, so the whole page reads as a stack of colored headers when collapsed.
+NEUTRAL_SECTIONS = {"changes", "calendar", "watch", "odds", "track"}   # informational, not a stress reading
+CHIP_SECTIONS = {"gauges", "jobs", "main", "fed", "buildup", "liq", "triggers", "positioning"}
+DEFAULT_OPEN = {"core", "bottomline"}
+
+def _txt(x):
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", x))).strip()
+
+def _short(t, n=110):
+    t = t.strip()
+    if len(t) <= n: return t
+    cut = t[:n].rsplit(" ", 1)[0].rstrip(",;:&middot·")
+    return cut + "\u2026"
+
+def _tone_from_counts(r, y, g):
+    n = r + y + g
+    if not n: return "grey"
+    if r >= max(2, 0.2 * n): return "red"
+    if r >= 1 or y >= 0.25 * n: return "yellow"
+    return "green"
+
+def collapsify(body, sums):
+    """sums: section id -> (tone or None, summary text or None). Falls back to the section's verdict line, then its rows."""
+    def one(m):
+        attrs, sid, inner = m.group(1), m.group(2), m.group(3)
+        h2 = re.search(r"<h2[^>]*>(.*?)</h2>", inner[:800], re.S)
+        if not h2: return m.group(0)
+        title, rest = h2.group(1), inner[:h2.start()] + inner[h2.end():]
+        tone, summ = sums.get(sid, (None, None))
+        if summ is None or tone is None:
+            v = re.search(r'<div class="verdict s-(\w+)"[^>]*>(.*?)</div>', rest, re.S)
+            if v:
+                tone, summ = tone or v.group(1), summ or _txt(v.group(2))
+        pills = re.findall(r'class="pill s-(red|yellow|green)"', rest)
+        cnt = {k: pills.count(k) for k in ("red", "yellow", "green")}
+        if tone is None:
+            tone = _tone_from_counts(cnt["red"], cnt["yellow"], cnt["green"]) if pills else "grey"
+        if sid in NEUTRAL_SECTIONS: tone = "grey"
+        chips = ""
+        if sid in CHIP_SECTIONS and len(pills) >= 2:
+            chips = "".join(f'<span class="gc s-{k}">{cnt[k]}</span>' for k in ("red", "yellow", "green") if cnt[k])
+        sline = f'<span class="css">{E(_short(summ))}</span>' if summ else ""
+        cls = re.sub(r'class="([^"]*)"', lambda c: f'class="{c.group(1)} csec"', attrs) if "class=" in attrs else attrs + ' class="csec"'
+        return (f'<section{cls}><details class="cs s-{tone}" data-k="{sid}"{" open" if sid in DEFAULT_OPEN else ""}>'
+                f'<summary class="csh"><span class="csb"></span><span class="csm"><h2>{title}</h2>'
+                f'{sline}</span>'
+                f'<span class="csc">{chips}</span><span class="csv" aria-hidden="true"></span></summary>'
+                f'<div class="csbody">{rest}</div></details></section>')
+    return re.sub(r'<section([^>]*\bid="([^"]+)"[^>]*)>(.*?)</section>', one, body, flags=re.S)
+
+COLLAPSE_JS = """<script>(function(){
+  var K='sh_open', st={}; try{ st=JSON.parse(localStorage.getItem(K)||'{}')||{}; }catch(e){}
+  var all=[].slice.call(document.querySelectorAll('details.cs'));
+  all.forEach(function(x){ var k=x.getAttribute('data-k'); if(k in st) x.open=!!st[k];
+    x.addEventListener('toggle',function(){ st[k]=x.open; try{localStorage.setItem(K,JSON.stringify(st));}catch(e){} }); });
+  function setAll(v){ all.forEach(function(x){ x.open=v; }); }
+  var o=document.getElementById('csall'), c=document.getElementById('csnone');
+  if(o) o.addEventListener('click',function(){ setAll(true); });
+  if(c) c.addEventListener('click',function(){ setAll(false); });
+})();</script>"""
+
+COLLAPSE_CSS = """
+.csec{padding-top:4px;padding-bottom:4px;border-bottom:0}
+.cs{border-radius:14px;background:var(--cb);border:1px solid color-mix(in srgb,var(--c) 22%,transparent);overflow:hidden}
+.cs.s-grey{background:var(--card);border-color:var(--line)}
+.csh{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:12px 12px 12px 0;user-select:none}
+.csh::-webkit-details-marker{display:none}
+.csb{align-self:stretch;width:6px;border-radius:0 4px 4px 0;background:var(--c);flex:none}
+.cs.s-grey .csb{background:var(--mut);opacity:.45}
+.csm{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.csm h2{font-size:17.5px;margin:0;line-height:1.2;color:var(--ink)}
+.css{font-size:13px;line-height:1.35;color:var(--c);font-weight:600}
+.cs.s-grey .css{color:var(--mut);font-weight:500}
+.csc{display:flex;gap:4px;flex:none}
+.csc .gc{background:var(--bg);color:var(--c);border:1px solid color-mix(in srgb,var(--c) 40%,transparent)}
+.csv{width:9px;height:9px;flex:none;margin-right:4px;border-right:2px solid var(--mut);border-bottom:2px solid var(--mut);transform:rotate(-45deg);transition:transform .2s}
+.cs[open] .csv{transform:rotate(45deg)}
+.csbody{padding:4px 14px 12px;background:var(--bg)}
+.cs[open]>.csh{border-bottom:1px solid color-mix(in srgb,var(--c) 20%,transparent)}
+.csall{display:flex;gap:6px;margin-left:auto}
+.csall button{font:inherit;font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+"""
 
 def render(d):
     reg = d["regime"]; tone = TONE[reg]
@@ -3810,8 +4134,8 @@ def render(d):
 <section class="wrap" id="core"><h2>Crisis core</h2><p class="lede">The six channels behind past breaks. They alone set the regime: 4+ red = RED; 2+ red, with yellows counting half = YELLOW. Tap a light for its trigger.</p>
 <div class="lights">{"".join(core)}</div></section>
 <nav class="jump wrap"><a href="#gauges">Gauges</a><a href="#triggers">Triggers</a><a href="#calendar">Next 14 days</a><a href="#liq">Liquidity</a><a href="#regime">Regime</a><a href="#sizing">Sizing</a><a href="#hard">Hard assets</a><a href="#watch">Watchlist</a><a href="#blood">Blood</a><a href="#pivot">Pivot</a><a href="#fed">Fed</a><a href="#recession">Recession</a><a href="#jobs">Jobs</a><a href="#main">Main St</a><a href="#odds">Odds</a><a href="#positioning">Positioning</a><a href="#buildup">Build-up</a><a href="#track">Track record</a><a href="#health">Data health</a></nav>
-<div class="legend wrap"><span><i class="s-green"></i>Healthy</span><span><i class="s-yellow"></i>Caution</span><span><i class="s-red"></i>Stress</span><span class="arr better">&#9660; better</span><span class="arr worse">&#9650; worse</span></div>
-{briefing_html(dict(briefing(d), chart=stress_chart(d.get("shist"))), tone)}
+<div class="legend wrap"><span><i class="s-green"></i>Healthy</span><span><i class="s-yellow"></i>Caution</span><span><i class="s-red"></i>Stress</span><span class="arr better">&#9660; better</span><span class="arr worse">&#9650; worse</span><span class="csall"><button id="csall" type="button">Open all</button><button id="csnone" type="button">Close all</button></span></div>
+{briefing_html(dict(briefing(d), chart=stress_chart(d.get("shist")) + sell_html(d.get("sell"))), tone)}
 <section class="wrap gsec" id="gauges"><h2>All system gauges</h2><p class="lede">Every gauge behind the dashboard, grouped. Each group shows its color count; tap to open. Color shows the level. The arrow shows the last month&#39;s move, colored by better or worse. Lines show the past year.</p>{"".join(gauge_html)}</section>
 <section class="wrap chg" id="changes"><div class="chh"><h2>What changed</h2>
 <div class="chips" role="tablist"><button data-w="last" class="on">Since last visit</button><button data-w="1">1 day</button><button data-w="7">1 week</button><button data-w="30">1 month</button></div></div>
@@ -3879,11 +4203,26 @@ def render(d):
 <script>{{const el=document.getElementById('upd');const t=new Date(el.dataset.t);const m=Math.round((Date.now()-t)/60000);
 el.textContent='Updated '+(m<1?'just now':m<60?m+' min ago':m<1440?Math.round(m/60)+' hr ago':Math.round(m/1440)+' days ago');
 if(m>180)document.getElementById('stale').style.display='block';}}
-function openT(id){{const el=document.getElementById(id);if(!el)return;let p=el;while(p){{if(p.tagName==='DETAILS')p.open=true;p=p.parentElement;}}}}
+function openT(id){{const el=document.getElementById(id);if(!el)return;if(el.tagName==='SECTION'){{const c=el.querySelector('details.cs');if(c)c.open=true;}}let p=el;while(p){{if(p.tagName==='DETAILS')p.open=true;p=p.parentElement;}}}}
 document.addEventListener('click',e=>{{const a=e.target.closest('a[href^="#"]');if(a)openT(a.getAttribute('href').slice(1));}});
 if(location.hash){{openT(location.hash.slice(1));const t=document.getElementById(location.hash.slice(1));if(t)setTimeout(()=>t.scrollIntoView(),50);}}</script>'''
     dot = {"GREEN": "\U0001F7E2", "YELLOW": "\U0001F7E1", "RED": "\U0001F534"}.get(reg, "\u26AA")
     head = HEAD.replace("%%TITLE%%", f"{dot} {reg} \xb7 System Health").replace("%%FAVICON%%", f"favicon-{tone}.png").replace("</style></head><body>", ADDON_CSS + LIVE_CSS + "</style></head><body>")
+    gc_ = {k: sum(1 for g in d["gauges"] if g["st"] == k) for k in (R, Y, G)}
+    nrw_ = sum(1 for x in d["rwatch"] if x[1])
+    bl_ = briefing(d)
+    sums = {
+        "core": (tone, f'{d["reds"]} red, {d["yels"]} yellow of 6 \u00b7 sets the {reg} regime'),
+        "bottomline": (tone, bl_["head"]),
+        "gauges": (_tone_from_counts(gc_[R], gc_[Y], gc_[G]), f'{gc_[R]} red, {gc_[Y]} yellow, {gc_[G]} green across {len(d["gauges"])} gauges'),
+        "changes": ("grey", "Better or worse since your last visit"),
+        "calendar": ("grey", "Fed, data releases and auctions coming up"),
+        "watch": ("grey", f'{len(d["watch"])} tickers, filtered through the regime'),
+        "odds": ("grey", "What prediction markets expect"),
+        "track": ("grey", "How each crisis light has done since 2000"),
+    }
+    body = collapsify(body, sums) + COLLAPSE_JS
+    head = head.replace("</style></head><body>", COLLAPSE_CSS + "</style></head><body>")
     return head + body.replace("%%CHANGES_JS%%", CHANGES_JS) + "\n</body></html>"
 
 CHANGES_JS = r"""
@@ -4106,6 +4445,9 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 .okl b{display:block;color:var(--g);font-weight:600}.okl span{font-size:12.5px;color:var(--mut);font-variant-numeric:tabular-nums}
 .slowb{font-size:13px;line-height:1.45;color:var(--mut);background:var(--card);border-radius:10px;padding:10px 12px;margin:12px 0 0}
 .slowb b{color:var(--ink)}
+.sell{margin:10px 0 4px;padding:10px 12px;border-radius:12px;background:var(--cb);border-left:4px solid var(--c)}
+.sell .sk{display:block;font-size:12px;font-weight:600;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
+.sell b{display:block;font-size:15.5px;margin:2px 0;color:var(--c)}.sell p{margin:0;font-size:13.5px;line-height:1.4}
 .shist{margin:12px 0 4px;padding:10px 12px 6px;border-radius:12px;background:var(--card)}
 .shh{display:flex;flex-direction:column;gap:2px;margin-bottom:6px}.shh b{font-size:14px}.shh span{font-size:12.5px;color:var(--mut);line-height:1.35}
 .shist svg{display:block;width:100%;height:auto;overflow:visible}
