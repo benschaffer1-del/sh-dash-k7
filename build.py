@@ -4298,13 +4298,18 @@ CHANGES_JS = r"""
     if(!best) return {early:hist[0]};
     return best;
   }
+  function hdr(tone,text){   // mirror the verdict onto the collapsed section header
+    const d=document.querySelector('details.cs[data-k="changes"]'); if(!d) return;
+    d.className=d.className.replace(/\bs-(red|yellow|green|grey)\b/,'s-'+tone);
+    const s=d.querySelector('.css'); if(s) s.textContent=text;
+  }
   function render(){
     document.querySelectorAll('.chips button').forEach(x=>x.classList.toggle('on',x.dataset.w===mode));
     list.innerHTML=''; all.innerHTML=''; more.hidden=true;
     const b=pick();
-    if(!b){sum.className='verdict s-grey'; sum.textContent='Change history is still building. Check back after a few hourly updates.'; return;}
-    if(b.first){sum.className='verdict s-grey'; sum.textContent='First visit on this device. From your next visit, this shows what changed since you last looked.'; return;}
-    if(b.early){sum.className='verdict s-grey'; sum.textContent='History only goes back to '+new Date(b.early.t).toLocaleDateString()+'. Try a shorter window.'; return;}
+    if(!b){sum.className='verdict s-grey'; sum.textContent='Change history is still building. Check back after a few hourly updates.'; hdr('grey','History still building'); return;}
+    if(b.first){sum.className='verdict s-grey'; sum.textContent='First visit on this device. From your next visit, this shows what changed since you last looked.'; hdr('grey','First visit on this device'); return;}
+    if(b.early){sum.className='verdict s-grey'; sum.textContent='History only goes back to '+new Date(b.early.t).toLocaleDateString()+'. Try a shorter window.'; hdr('grey','Not enough history for this window'); return;}
     const {out,opp}=diff(b);
     const worse=out.filter(x=>x[1]>0), better=out.filter(x=>x[1]<0);
     const score=out.reduce((s,x)=>s+x[0]*x[1],0);
@@ -4312,6 +4317,8 @@ CHANGES_JS = r"""
     const tone=score>=3?'red':score<=-3?'green':'grey';
     const dir=score>=3?'Getting worse':score<=-3?'Getting better':'Little net change';
     sum.className='verdict s-'+tone;
+    const wl={last:'since your last visit','1':'over 1 day','7':'over 1 week','30':'over 1 month'}[mode]||('since '+when);
+    hdr(tone, dir+' '+(mode==='last'?'since '+when:wl)+' \u00b7 '+worse.length+' worse, '+better.length+' better');
     sum.innerHTML='<b>'+dir+'</b> since '+esc(when)+' <span class="cc"><span class="arr worse">&#9650; '+worse.length+' worse</span> <span class="arr better">&#9660; '+better.length+' better</span></span>';
     const sorted=out.slice().sort((x,y)=>(y[1]-x[1])||(y[0]-x[0]));
     const li=x=>'<li class="'+(x[1]>0?'w':'b')+'"><span class="arr '+(x[1]>0?'worse':'better')+'">'+(x[1]>0?'&#9650;':'&#9660;')+'</span>'+esc(x[2])+'</li>';
