@@ -3001,22 +3001,28 @@ def build():
               ("Gold / Brent", g_ / brent if num(g_, brent) else None, "rising = gold gaining vs energy")]
 
     # ---- watchlist
-    tickers = []
+    tickers, grp_of, grp = [], {}, "Other"
     if os.path.exists("watchlist.txt"):
         for line in open("watchlist.txt"):
-            t = line.split("#")[0].strip().upper()
-            if t and t not in tickers: tickers.append(t)
+            raw = line.split("#")[0].strip()
+            gm = re.match(r"^\[(.+)\]$", raw)
+            if gm: grp = gm.group(1).strip() or "Other"; continue    # [Group name] starts a new group
+            t = raw.upper()
+            if t and t not in tickers: tickers.append(t); grp_of[t] = grp
+    tickers = tickers[:80]
+    need = [t for t in tickers if t not in P]
+    P.update({k: v for k, v in pmap(prices, need, workers=6).items()} if need else {})
     watch = []
-    for t in tickers[:60]:
-        p = P.get(t) or prices(t)
+    for t in tickers:
+        p = P.get(t)
         if not p or len(p["closes"]) < 25:
-            watch.append(dict(t=t, ok=False)); continue
+            watch.append(dict(t=t, ok=False, grp=grp_of.get(t, "Other"))); continue
         m = tech(p)
         lab, tone, size = signal(regime, m["setup"], m["trend"])
         if capitulation and m["setup"] != "Overbought":
             lab, tone, size = "Capitulation: buy 1/3", "green", "1/3 of planned"
         t3, z63, _ = trend3(p["series"])
-        watch.append(dict(t=t, ok=True, price=p["price"], sig=lab, tone=tone, size=size, spark=p["closes"][-130:], t3=t3, z63=z63, **m))
+        watch.append(dict(t=t, ok=True, grp=grp_of.get(t, "Other"), price=p["price"], sig=lab, tone=tone, size=size, spark=p["closes"][-130:], t3=t3, z63=z63, **m))
 
     # ---- add-ons: trigger dials, liquidity ball, regime, sizing, positioning, calendar, track record, data health
     auctions = fd_auctions(); upcoming = fd_upcoming(); bills = fd_bills(); stable = stablecoins(); cf = cftc()
@@ -3671,11 +3677,29 @@ LIVE_CSS = """
 """
 
 WSORT_BAR = """<div class="wsort" id="wsort"><span>Sort</span><button data-k="i">List order</button><button data-k="day">Day %</button><button data-k="m1">Month %</button></div>"""
+def watch_groups_html(watch, wgroups):
+    if not wgroups: return ""
+    if len(wgroups) == 1 and wgroups[0][0] == "Other":     # no groups set up: plain list, as before
+        return f'<div class="wlist">{"".join(wgroups[0][1])}</div>'
+    out = []
+    for g, rows in wgroups:
+        ws = [w for w in watch if w.get("grp", "Other") == g and w["ok"]]
+        dd = [w["day"] for w in ws if num(w.get("day"))]; mm = [w["m1"] for w in ws if num(w.get("m1"))]
+        avd = sum(dd) / len(dd) if dd else None; avm = sum(mm) / len(mm) if mm else None
+        tones = [w["tone"] for w in ws]
+        chips = "".join(f'<span class="gc s-{k}">{tones.count(k)}</span>' for k in ("red", "yellow", "green") if tones.count(k))
+        stat = (f'<span class="{chg_class(avd)}">{pct(avd)} day</span> &middot; <span class="{chg_class(avm)}">{pct(avm)} 1 mo</span>'
+                if num(avd, avm) else "")
+        out.append(f'''<details class="wgrp" data-g="{E(slug(g))}" open><summary><b>{E(g)}</b><span class="wgn">{len(rows)} &middot; avg {stat}</span>
+<span class="gcs">{chips}</span></summary><div class="wlist">{"".join(rows)}</div></details>''')
+    return "".join(out)
+
 WSORT_JS = """<script>(function(){
-  var box=document.getElementById('wlist'), bar=document.getElementById('wsort'); if(!box||!bar) return;
+  var boxes=[].slice.call(document.querySelectorAll('#watch .wlist')), bar=document.getElementById('wsort'); if(!boxes.length||!bar) return;
   var st={k:'i',dir:-1}; try{ var sv=JSON.parse(localStorage.getItem('sh_wsort')||'null'); if(sv&&sv.k) st=sv; }catch(e){}
   function val(r,k){ var v=r.getAttribute('data-'+k); return v===null||v===''?null:parseFloat(v); }
   function apply(){
+    boxes.forEach(function(box){
     var rows=[].slice.call(box.children);
     rows.sort(function(a,b){
       if(st.k==='i') return val(a,'i')-val(b,'i');
@@ -3684,6 +3708,7 @@ WSORT_JS = """<script>(function(){
       return st.dir<0 ? y-x : x-y;
     });
     rows.forEach(function(r){ box.appendChild(r); });
+    });
     [].forEach.call(bar.querySelectorAll('button'),function(b){
       var on=b.getAttribute('data-k')===st.k; b.classList.toggle('on',on);
       var base=b.textContent.replace(/ [\u25B2\u25BC]$/,''); b.textContent=base+(on&&st.k!=='i'?(st.dir<0?' \u25BC':' \u25B2'):'');
@@ -3691,6 +3716,9 @@ WSORT_JS = """<script>(function(){
     });
     try{ localStorage.setItem('sh_wsort',JSON.stringify(st)); }catch(e){}
   }
+  try{ var gs=JSON.parse(localStorage.getItem('sh_wgrp')||'{}')||{}; }catch(e){ var gs={}; }
+  [].forEach.call(document.querySelectorAll('#watch details.wgrp'),function(x){ var k=x.getAttribute('data-g'); if(k in gs) x.open=!!gs[k];
+    x.addEventListener('toggle',function(){ gs[k]=x.open; try{localStorage.setItem('sh_wgrp',JSON.stringify(gs));}catch(e){} }); });
   bar.addEventListener('click',function(e){
     var b=e.target.closest('button'); if(!b) return; var k=b.getAttribute('data-k');
     if(k===st.k&&k!=='i') st.dir=-st.dir; else { st.k=k; st.dir=-1; }
@@ -4137,8 +4165,13 @@ def render(d):
     ratios = " &middot; ".join(f'<b>{E(n)}</b> {v:.1f} <span class="muted">({E(note)})</span>' for n, v, note in d["ratios"] if num(v))
 
     # ---------------- watchlist
-    wl = []
+    wl, wgroups = [], []
     for wi, w in enumerate(d["watch"]):
+        g_ = w.get("grp", "Other")
+        if not wgroups or wgroups[-1][0] != g_:
+            if any(x[0] == g_ for x in wgroups): pass
+            else: wgroups.append((g_, []))
+        wl = next(x[1] for x in wgroups if x[0] == g_)
         if not w["ok"]:
             wl.append(f'<div class="wrow" data-i="{wi}"><div class="wmain"><span class="tkc"><span class="tk">{E(w["t"])}</span><small>No data. Check the symbol.</small></span></div></div>'); continue
         sc = "pos" if w["setup"] == "Oversold" else "neg" if w["setup"] == "Overbought" else ""
@@ -4208,7 +4241,7 @@ def render(d):
 <p class="lede">A rebound inside a building credit or funding crisis is a trap. Any failing guard downgrades "buy in size" to 1/3 at most. The crisis and panic guards lift once the capitulation signal is on, because real bottoms come after the panic.</p>
 <ul class="guards">{gl}</ul></section>
 
-<section id="watch"><h2>Watchlist</h2><p class="lede">Each ticker's setup, filtered through the regime. Nothing turns green in a red regime unless the capitulation signal is on. The colored word is the volatility-adjusted trend (bullish, neutral or bearish). Lines show 6 months. {edit}</p>{WSORT_BAR if wl else ""}<div id="wlist">{"".join(wl) or '<p class="muted">Your watchlist is empty.</p>'}</div>{WSORT_JS if wl else ""}</section>
+<section id="watch"><h2>Watchlist</h2><p class="lede">Each ticker's setup, filtered through the regime. Nothing turns green in a red regime unless the capitulation signal is on. The colored word is the volatility-adjusted trend (bullish, neutral or bearish). Lines show 6 months. To group tickers, put a line like [Tech] above them in your watchlist. {edit}</p>{WSORT_BAR if wgroups else ""}{watch_groups_html(d["watch"], wgroups) or '<p class="muted">Your watchlist is empty.</p>'}{WSORT_JS if wgroups else ""}</section>
 
 
 <section id="blood"><h2>Blood in the streets</h2><div class="verdict s-{capv[1]}"><b>{nc} of 5</b> {E(capv[0])}</div>
@@ -4583,6 +4616,14 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 .wca{text-align:right}
 /* watchlist */
 .wrow{border-top:1px solid var(--line)}
+.wgrp{border-top:1px solid var(--line)}
+.wgrp>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;padding:12px 2px;flex-wrap:wrap}
+.wgrp>summary::-webkit-details-marker{display:none}
+.wgrp>summary b{font-size:16.5px}
+.wgrp>summary .wgn{font-size:12.5px;color:var(--mut);flex:1;min-width:150px}
+.wgrp>summary::after{content:"";width:8px;height:8px;border-right:2px solid var(--mut);border-bottom:2px solid var(--mut);transform:rotate(-45deg);transition:transform .2s;margin-right:4px}
+.wgrp[open]>summary::after{transform:rotate(45deg)}
+.wgrp .wlist{padding-left:8px;border-left:3px solid var(--line);margin-bottom:8px}
 .wsort{display:flex;align-items:center;gap:6px;margin:4px 0 8px;flex-wrap:wrap}
 .wsort span{font-size:12.5px;color:var(--mut);margin-right:2px}
 .wsort button{font:inherit;font-size:13px;font-weight:600;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
