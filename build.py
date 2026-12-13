@@ -1067,32 +1067,48 @@ def buildup(S, spx):
 
 # =========================================================================== recession watch (clusters, not single signals)
 
+RW_SNAPNAME = {"Credit stress": "Credit stress building", "Leading index": "Leading index falling", "Factory orders": "Factory orders shrinking",
+               "Building permits": "Building permits down 15%+", "Bank lending": "Banks tightening broadly", "Jobless claims": "Jobless claims up 15%+",
+               "Sahm rule": "Sahm rule triggered"}
+
 def recession_watch(S, t):
+    """List of (name, lit, reading, near, rule). 'near' = not lit yet but most of the way there."""
     out = []
     a, b, c = at(S["T10Y3M"], t), at(S["T10Y2Y"], t), at(S["T10Y2Y"], t - days(91))
     two, two3 = at(S["DGS2"], t), at(S["DGS2"], t - days(91))
     resteep = num(b, c, two, two3) and (b - c >= 0.5 and two - two3 <= -0.5)
     inv = (num(a) and a < 0) or (num(b) and b < 0)
-    out.append(("Yield curve", inv or resteep, ("inverted" if inv else "bull re-steepening" if resteep else "normal") + (f" (10y-3m {a:+.2f}, 2s10s {b:+.2f})" if num(a, b) else "")))
+    out.append(("Yield curve", inv or resteep, ("inverted" if inv else "bull re-steepening" if resteep else "normal") + (f" (10y-3m {a:+.2f}, 2s10s {b:+.2f})" if num(a, b) else ""),
+                bool((num(a) and a < 0.25) or (num(b) and b < 0.15)), "Lights if inverted (below 0), or re-steepening fast as short rates drop"))
     h, h3 = at(S["BAMLH0A0HYM2"], t), at(S["BAMLH0A0HYM2"], t - days(91)); e = at(S["X:EBP"], t)
     lit = (num(h, h3) and h - h3 >= 1.0) or (num(e) and e >= 0.5)
-    out.append(("Credit stress building", lit, (f"junk spread {h - h3:+.2f} in 3 mo" if num(h, h3) else "junk n/a") + (f", bond premium {e:+.2f}" if num(e) else "")))
+    out.append(("Credit stress", lit, (f"junk spread {h - h3:+.2f} pts in 3 mo" if num(h, h3) else "junk n/a") + (f", bond fear premium {e:+.2f}" if num(e) else ""),
+                bool((num(h, h3) and h - h3 >= 0.5) or (num(e) and e >= 0.3)), "Lights if junk spreads widen 1+ pt in 3 months, or the bond fear premium tops 0.5"))
     l, l6 = at(S["USALOLITOAASTSAM"], t), at(S["USALOLITOAASTSAM"], t - days(182))
-    out.append(("Leading index falling", num(l, l6) and l < 100 and l < l6 - 0.3, f"OECD index {l:.2f}, {l - l6:+.2f} in 6 mo" if num(l, l6) else "n/a"))
+    out.append(("Leading index", num(l, l6) and l < 100 and l < l6 - 0.3, f"OECD index {l:.2f}, {l - l6:+.2f} in 6 mo" if num(l, l6) else "n/a",
+                bool(num(l, l6) and (l < 100 or l < l6 - 0.15)), "Lights if the OECD index is below 100 and down 0.3+ in 6 months"))
     p_, n_ = at(S["NOCDFSA066MSFRBPHI"], t), at(S["NOCDINA066MNFRBNY"], t)
     vals = [v for v in (p_, n_) if num(v)]
     avg = sum(vals) / len(vals) if vals else None
-    out.append(("Factory orders shrinking", num(avg) and avg < -5, f"Philly {p_:+.1f}, NY {n_:+.1f}" if num(p_, n_) else "n/a"))
+    out.append(("Factory orders", num(avg) and avg < -5, f"Philly {p_:+.1f}, NY {n_:+.1f} (avg {avg:+.1f})" if num(p_, n_) else "n/a",
+                bool(num(avg) and avg < 0), "Lights if Philly and NY Fed new orders average below -5"))
     pm, pm1 = at(S["PERMIT"], t), at(S["PERMIT"], t - days(365))
-    out.append(("Building permits down 15%+", num(pm, pm1) and pm / pm1 - 1 <= -0.15, f"{pct(pm / pm1 - 1)} in 1 yr" if num(pm, pm1) else "n/a"))
+    py_ = pm / pm1 - 1 if num(pm, pm1) and pm1 else None
+    out.append(("Building permits", num(py_) and py_ <= -0.15, f"{pct(py_)} vs a year ago" if num(py_) else "n/a",
+                bool(num(py_) and py_ <= -0.10), "Lights if permits fall 15%+ from a year ago"))
     tight = [(nm, at(S[sid], t)) for sid, nm in [("DRTSCILM", "business"), ("SUBLPDRCSN", "CRE"), ("DRTSCLCC", "cards"), ("STDSAUTO", "autos")]]
     hot = [nm for nm, v in tight if num(v) and v >= 20]
-    out.append(("Banks tightening broadly", len(hot) >= 2, f"{len(hot)} of 4 loan types at 20%+ net tightening" + (f" ({', '.join(hot)})" if hot else "")))
+    warm = [nm for nm, v in tight if num(v) and v >= 10]
+    out.append(("Bank lending", len(hot) >= 2, f"{len(hot)} of 4 loan types at 20%+ net tightening" + (f" ({', '.join(hot)})" if hot else ""),
+                bool(len(hot) >= 1 or len(warm) >= 2), "Lights if 2+ of 4 loan types show 20%+ of banks tightening"))
     ic, ic3 = at(S["IC4WSA"], t), at(S["IC4WSA"], t - days(91))
-    out.append(("Jobless claims up 15%+", num(ic, ic3) and ic / ic3 - 1 >= 0.15, f"{pct(ic / ic3 - 1)} in 3 mo" if num(ic, ic3) else "n/a"))
+    icc = ic / ic3 - 1 if num(ic, ic3) and ic3 else None
+    out.append(("Jobless claims", num(icc) and icc >= 0.15, f"{pct(icc)} in 3 mo" if num(icc) else "n/a",
+                bool(num(icc) and icc >= 0.08), "Lights if the 4-week average rises 15%+ in 3 months"))
     sm = at(S["SAHMREALTIME"], t)
-    out.append(("Sahm rule triggered", num(sm) and sm >= 0.5, f"{sm:.2f}" if num(sm) else "n/a"))
-    return out
+    out.append(("Sahm rule", num(sm) and sm >= 0.5, f"{sm:.2f}" if num(sm) else "n/a",
+                bool(num(sm) and sm >= 0.3), "Lights at 0.50: unemployment up half a point from its low"))
+    return [(n, bool(lit), r, bool(nr) and not lit, rule) for n, lit, r, nr, rule in out]
 
 # =========================================================================== liquidity (Howell-style proxy) and hard-asset bottoms
 # Michael Howell's Global Liquidity Index is proprietary. This is a free proxy built from central bank balance sheets:
@@ -3049,7 +3065,7 @@ def build():
     write_icon(os.path.join(OUT, "icon.png"))
     for tn in ("green", "yellow", "red", "grey"): write_favicon(os.path.join(OUT, f"favicon-{tn}.png"), tn)
     slim = {"updated": NOW.isoformat(), "regime": regime, "regime_month_ago": calc_prev, "liquidity": lstate,
-            "recession_watch": [[n_, bool(l_), r_] for n_, l_, r_ in rwatch],
+            "recession_watch": [[n_, bool(l_), r_] for n_, l_, r_, *_ in rwatch],
             "bottoms": [{k: v for k, v in b_.items() if k != "checks"} | {"checks": [[c[0], bool(c[1])] for c in b_["checks"]]} for b_ in bottoms],
             "crisis_core": [{k: v for k, v in l.items()} for l in core],
             "gauges": [{k: v for k, v in g.items() if k != "spark"} for g in gauges],
@@ -3201,7 +3217,7 @@ def run_alerts(prev, snap):
 LIQ_RANK = {"Rising": 0, "Turning up": 1, "Rolling over": 2, "Falling": 3, "No data": None}
 
 def make_snapshot(d):
-    rw_lit = [n for n, lit, _ in d["rwatch"] if lit]
+    rw_lit = [RW_SNAPNAME.get(x[0], x[0]) for x in d["rwatch"] if x[1]]   # keep old names so change history compares cleanly
     sts = lambda rows: {r["name"]: r["st"] for r in rows}
     return {
         "t": NOW.isoformat(timespec="seconds"),
@@ -3886,7 +3902,9 @@ def render(d):
     rw_word = "High recession risk: signals clustering" if nrw >= 4 else "Watch: some warning signs" if nrw >= 2 else "Low recession risk"
     rw_trend = f"&#9650; up from {nrwp} a month ago" if nrw > nrwp else f"&#9660; down from {nrwp} a month ago" if nrw < nrwp else "same as a month ago"
     rw_cls = "worse" if nrw > nrwp else "better" if nrw < nrwp else "flat"
-    rw_items = "".join(f'''<li class="{"lit" if lit else ""}"><span class="rl"></span><div><b>{E(n)}</b><small>{E(r)}</small></div></li>''' for n, lit, r in rw)
+    nnear = sum(1 for x in rw if x[3])
+    rw_items = "".join(f'''<li class="{"lit" if lit else "near" if near else "ok"}"><span class="rl"></span><div><b>{E(n)}</b><span class="rst">{"Lit" if lit else "Close" if near else "Clear"}</span>
+<small>{E(r)}</small><small class="rrule">{E(rule)}</small></div></li>''' for n, lit, r, near, rule in rw)
 
     # ---------------- market odds
     ow = d.get("odds_week", {}) or {}
@@ -4202,7 +4220,7 @@ def render(d):
 <section id="fed"><h2>Fed policy error</h2><div class="verdict s-{TONE[fl["st"]]}">{E(fed_verdict)}</div>
 <p class="lede">Is the Fed tightening into weakness? The bond market and early-warning data, not the headlines.</p><ul class="frows">{fed_rows}</ul></section>
 
-<section id="recession"><h2>Recession watch</h2><div class="verdict s-{rw_tone}"><b>{nrw} of 8 lit</b> &middot; {E(rw_word)} <span class="arr {rw_cls}">{rw_trend}</span></div>
+<section id="recession"><h2>Recession watch</h2><div class="verdict s-{rw_tone}"><b>{nrw} of 8 lit</b>{f" &middot; {nnear} close" if nnear else ""} &middot; {E(rw_word)} <span class="arr {rw_cls}">{rw_trend}</span></div>
 <p class="lede">The classic leading signals. One alone means little; watch for clusters and acceleration. Crisis lights measure financial stress; this measures recession risk. 2022 had stress without a recession.</p>
 <ul class="rwl">{rw_items}</ul></section>
 
@@ -4512,6 +4530,11 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 .rwl li{display:grid;grid-template-columns:14px minmax(0,1fr);gap:8px;align-items:start;padding:10px;border-radius:12px;background:var(--card);font-size:14px;line-height:1.25}
 .rwl small{display:block;color:var(--mut);font-size:12px;margin-top:3px}
 .rl{width:12px;height:12px;border-radius:50%;border:2px solid var(--n);margin-top:2px}
+.rwl .rst{display:inline-block;margin-left:6px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}
+.rwl small.rrule{font-size:11.5px;opacity:.85;font-style:italic}
+.rwl li.ok .rl{background:var(--g);border-color:var(--g)}.rwl li.ok .rst{color:var(--g)}
+.rwl li.near{background:var(--ybg)}.rwl li.near .rl{background:var(--y);border-color:var(--y)}.rwl li.near .rst,.rwl li.near b{color:var(--y)}
+.rwl li.lit .rst{color:var(--r)}
 .rwl li.lit{background:var(--rbg)}.rwl li.lit .rl{background:var(--r);border-color:var(--r)}.rwl li.lit b{color:var(--r)}
 .verdict .arr{margin-left:6px}
 /* liquidity */
