@@ -1,25 +1,44 @@
 # Your watchlist. One ticker per line (Yahoo Finance symbols).
-# Lines starting with # are ignored. Save (commit) and the dashboard updates in a few minutes.
-# Examples: SPY, QQQ, NVDA, GLD, BTC-USD
+# Put a [Group name] line above tickers to group them. Lines starting with # are ignored.
+# Save (commit) and the dashboard updates in a few minutes.
+
+[Broad market]
 SPY
 QQQ
 RSP
 SCHD
-FENY
-FUTY
-FMAT
-PAVE
-GRID
-MLPX
-FHLC
+
+[Tech]
+NVDA
+MSFT
+AMZN
+
+[Precious metals]
+GLD
+SLV
 GDX
 GDXJ
 NEM
-B
 AEM
-GLD
-SLV
-NVDA
-MSFT
+B
+FNV
+WPM
+
+[Healthcare]
+FHLC
+LLY
 NTRA
+
+[Energy]
+XOM
+FENY
+MLPX
+
+[Infrastructure & utilities]
+PAVE
+GRID
+FUTY
+FMAT
+
+[Other]
 SPCX
