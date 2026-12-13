@@ -2171,6 +2171,7 @@ def stale_limit(src, name, S):
         gaps = sorted((s[i][0] - s[i - 1][0]).days for i in range(max(1, len(s) - 10), len(s)))
         g = gaps[len(gaps) // 2] if gaps else 1
         if name in ("IOER",): return None          # discontinued in 2021; kept only for the track record
+        if name in ("CSUSHPINSA", "TRUCKD11"): return 135   # monthly with a 2-3 month publishing lag
         if name == "GDPNOW": return 140           # quarterly nowcast; a new quarter's estimate starts ~4 weeks into the quarter
         if name.startswith("IHLIDX"): return 30   # Indeed: daily index, but FRED posts it weekly with a 1-2 week lag (longer on holidays)
         return 14 if g <= 1.5 else 28 if g <= 8 else 100 if g <= 40 else int(g * 2.5 + 30)
