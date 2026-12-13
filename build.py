@@ -30,6 +30,22 @@ T0 = time.time()
 FETCH_BUDGET = 420   # seconds. After this, stop waiting on the network and finish with saved copies, so a slow source
                      # can never push the run past GitHub's 10-minute limit (which cancels it and publishes nothing).
 HOST_FAILS = {}      # consecutive failures per host this run: after 3 a host gets one quick try, after 6 it is skipped
+import threading, concurrent.futures
+_PACE_LOCK, _PACE_NEXT = threading.Lock(), {}
+PACE = {"api.stlouisfed.org": 0.6, "fred.stlouisfed.org": 0.25}   # seconds between requests: FRED's API allows 120/min
+
+def _pace(host):
+    gap = PACE.get(host)
+    if not gap: return
+    with _PACE_LOCK:
+        now = time.time(); t = max(now, _PACE_NEXT.get(host, 0.0)); _PACE_NEXT[host] = t + gap
+    if t > now: time.sleep(t - now)
+
+def pmap(fn, items, workers=6):
+    """Run fn over items in parallel threads; returns {item: result}. Downloads overlap instead of queueing."""
+    items = list(items)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        return dict(zip(items, ex.map(fn, items)))
 
 def http(url, tries=3):
     host = urllib.parse.urlsplit(url).netloc
@@ -42,6 +58,7 @@ def http(url, tries=3):
     err = None
     for i in range(tries):
         try:
+            _pace(host)
             t1, buf = time.time(), []
             with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=tmo) as r:
                 while True:   # read in chunks so a server that trickles bytes can't stall the run
@@ -55,6 +72,9 @@ def http(url, tries=3):
         except urllib.error.HTTPError as e:
             err = e
             if e.code in (400, 401, 403, 404, 410): raise   # won't fix itself on a retry, and the host is up
+            if e.code == 429:                                # rate limited: slow this host down for everyone
+                with _PACE_LOCK: PACE[host] = min(2.0, PACE.get(host, 0.3) * 2)
+                time.sleep(3)
         except Exception as e:
             err = e
         if i < tries - 1:
@@ -552,7 +572,7 @@ MOCK_TREND = {"CPIAUCSL": 0.0025, "CUSR0000SAF11": 0.0025, "CUSR0000SAH1": 0.003
               "BCNSDODNS": 0.012, "CMDEBT": 0.013, "CSUSHPINSA": 0.004, "GDP": 0.012, "NCBEILQ027S": 0.02}
 
 def mock_fred(sid, days):
-    random.seed(sid)
+    rnd = random.Random(sid)
     base = MOCK_BASE[sid]
     step = MOCK_STEP.get(sid, 30 if sid in MOCK_MONTHLY else 1)
     n = days // step
@@ -563,18 +583,18 @@ def mock_fred(sid, days):
         if sid in MOCK_TREND:
             v = base * (1 - MOCK_TREND[sid]) ** k
         else:
-            v = base + math.sin(i / 9) * abs(base) * 0.03 + random.gauss(0, abs(base) * 0.01 + 0.005)
+            v = base + math.sin(i / 9) * abs(base) * 0.03 + rnd.gauss(0, abs(base) * 0.01 + 0.005)
         out.append((d, v))
     out[-1] = (out[-1][0], base)
     return out
 
 def mock_prices(sym):
-    random.seed(sym)
-    p = {"GC=F": 3850, "SI=F": 47, "BTC-USD": 64500, "JPY=X": 152.0, "^MOVE": 104.0, "BZ=F": 93.0, "HG=F": 5.1, "EURUSD=X": 1.12, "CNY=X": 6.67, "TTF=F": 38.0}.get(sym, random.uniform(30, 700))
+    rnd = random.Random(sym)
+    p = {"GC=F": 3850, "SI=F": 47, "BTC-USD": 64500, "JPY=X": 152.0, "^MOVE": 104.0, "BZ=F": 93.0, "HG=F": 5.1, "EURUSD=X": 1.12, "CNY=X": 6.67, "TTF=F": 38.0}.get(sym, rnd.uniform(30, 700))
     closes, x = [], 1.0
-    drift = random.uniform(-0.0012, 0.0012)
+    drift = rnd.uniform(-0.0012, 0.0012)
     for _ in range(252):
-        x *= 1 + random.gauss(drift, 0.013); closes.append(x)
+        x *= 1 + rnd.gauss(drift, 0.013); closes.append(x)
     k = p / closes[-1]; closes = [c * k for c in closes]
     series = [(TODAY - dt.timedelta(days=int((251 - i) * 1.45)), c) for i, c in enumerate(closes)]
     return {"price": p, "prev": closes[-2], "closes": closes, "series": series,
@@ -2737,13 +2757,17 @@ def build():
     FRED_CACHE.update(load_fred_cache())
     prev_hist = load_history()
     grow = [g_[0] for g_ in GROWTH_IDS]
-    S = {i: fred(i) for i in sorted(set(FRED_IDS) | set(NEW_IDS)) if i not in BT_IDS and i not in grow}
-    S.update({i: fred(i, days=9800) for i in BT_IDS})       # since 2000, for the track record
-    S.update({i: fred(i, days=4600) for i in grow})         # 12 years, for the growth regime
-    S.update({i: fred(i, days=26000) for i in LONG_IDS})
-    P = {sym: prices(sym) for sym in ["JPY=X", "SPY", "RSP", "^VIX", "^VIX3M", "^MOVE", "BIZD", "KRE", "GC=F", "SI=F", "BTC-USD", "GLD", "SLV", "GDX",
+    t_ = time.time()
+    fjobs = [(i, 1200) for i in sorted(set(FRED_IDS) | set(NEW_IDS)) if i not in BT_IDS and i not in grow]
+    fjobs += [(i, 9800) for i in BT_IDS] + [(i, 4600) for i in grow] + [(i, 26000) for i in LONG_IDS]   # since 2000, 12 yrs, long history
+    got = pmap(lambda j: fred(j[0], days=j[1]), fjobs, workers=5)
+    S = {j[0]: v for j, v in got.items()}
+    print(f"FRED: {len(fjobs)} series in {time.time() - t_:.0f}s")
+    t_ = time.time()
+    P = pmap(prices, ["JPY=X", "SPY", "RSP", "^VIX", "^VIX3M", "^MOVE", "BIZD", "KRE", "GC=F", "SI=F", "BTC-USD", "GLD", "SLV", "GDX",
                                       "QQQ", "IWM", "TLT", "DBC", "HYG", "XLU", "XLE", "HG=F", "VT", "BZ=F", "OWL", "ARES", "APO", "BX",
-                                      "BKLN", "NVDA", "SMH", "ORCL", "CRWV", "EUFN", "BNP.PA", "GLE.PA", "ACA.PA", "EURUSD=X", "CNY=X", "TTF=F"]}
+                                      "BKLN", "NVDA", "SMH", "ORCL", "CRWV", "EUFN", "BNP.PA", "GLE.PA", "ACA.PA", "EURUSD=X", "CNY=X", "TTF=F"], workers=6)
+    print(f"Yahoo: {len(P)} symbols in {time.time() - t_:.0f}s")
     ser = lambda sym: (P.get(sym) or {}).get("series") or []
     # derived series
     S["X:CP"] = join(S["RIFSPPFAAD90NB"], S["DTB3"], lambda a, b: (a - b) * 100)
