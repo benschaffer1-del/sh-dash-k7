@@ -590,7 +590,7 @@ def mock_fred(sid, days):
 
 def mock_prices(sym):
     rnd = random.Random(sym)
-    p = {"GC=F": 3850, "SI=F": 47, "BTC-USD": 64500, "JPY=X": 152.0, "^MOVE": 104.0, "BZ=F": 93.0, "HG=F": 5.1, "EURUSD=X": 1.12, "CNY=X": 6.67, "TTF=F": 38.0}.get(sym, rnd.uniform(30, 700))
+    p = {"GC=F": 3850, "SI=F": 47, "BTC-USD": 64500, "JPY=X": 152.0, "^MOVE": 104.0, "BZ=F": 93.0, "HG=F": 5.1, "EURUSD=X": 1.12, "CNY=X": 6.67, "TTF=F": 38.0, "NBIS": 95.0, "9984.T": 9800.0}.get(sym, rnd.uniform(30, 700))
     closes, x = [], 1.0
     drift = rnd.uniform(-0.0012, 0.0012)
     for _ in range(252):
@@ -1722,6 +1722,9 @@ DIALS = [
         ("Semiconductors (SMH)", lambda c, t: dd_at(c["P"], "SMH", t), -10, -35, -50, "off", "Yahoo", ""),
         ("Oracle, most indebted hyperscaler", lambda c, t: dd_at(c["P"], "ORCL", t), -10, -45, -65, "off", "Yahoo", "Capex runs about twice its operating cash flow."),
         ("CoreWeave, leveraged AI cloud", lambda c, t: dd_at(c["P"], "CRWV", t), -20, -60, -80, "off", "Yahoo", "The canary for debt-funded data centers."),
+        ("Nebius, leveraged AI cloud", lambda c, t: dd_at(c["P"], "NBIS", t), -20, -60, -80, "off", "Yahoo", "Another debt-funded GPU cloud. Moves with CoreWeave."),
+        ("SoftBank, OpenAI's biggest backer", lambda c, t: dd_at(c["P"], "9984.T", t), -10, -45, -65, "off", "Yahoo (Tokyo)",
+         "Free stand-in for its credit default swaps, which aren't free. Its debt-funded OpenAI stake makes it the market's AI-credit bellwether."),
         ("Investment-grade spread", lambda c, t: at(c["S"].get("BAMLC0A0CM") or [], t), 0.8, 1.5, 2.5, "pct", "FRED (ICE BofA)", "AI is about 30% of new high-grade bond supply.")]),
     ("treasury", "Treasury market", [
         ("10-yr yield", lambda c, t: at(c["S"].get("DGS10") or [], t), 4.25, 5.5, 6.25, "pct", "FRED", "Red line matches your US 10Y crisis light."),
@@ -1790,6 +1793,24 @@ def manual_flags():
             out.append((k.strip().upper(), note.strip()))
     return out
 
+def ai_read(ctx):
+    """Is the AI selloff still only in the stocks, or has it reached the debt?"""
+    P, S = ctx["P"], ctx["S"]
+    dds = [x for x in (dd_at(P, s_, TODAY) for s_ in ("ORCL", "CRWV", "NBIS", "9984.T")) if num(x)]
+    ig, ig1 = at(S.get("BAMLC0A0CM") or [], TODAY), at(S.get("BAMLC0A0CM") or [], TODAY - days(30))
+    if not dds or not num(ig, ig1): return ""
+    avg = sum(dds) / len(dds); dig = ig - ig1
+    credit = "stressed" if ig >= 1.5 else "widening" if (dig >= 0.15 or ig >= 1.2) else "calm"
+    lead = f"The leveraged AI borrowers (Oracle, CoreWeave, Nebius, SoftBank) average {abs(avg):.0f}% below their highs"
+    cr = f"high-grade spreads {ig:.2f}% ({dig:+.2f} in a month)"
+    if avg > -25:
+        return f"{lead}: stocks holding up, {cr}."
+    if credit == "calm":
+        return f"{lead}, but {cr}: the stocks are giving, the debt hasn't yet. Watch for spreads widening 0.15+ in a month."
+    if credit == "widening":
+        return f"{lead} and {cr}: stocks and credit are now falling together. This is how stock losses turn into a funding problem."
+    return f"{lead} and {cr}: AI credit is under real stress. Expect it to spread to the wider bond market."
+
 def trigger_dials(ctx):
     dials = []
     for key, name, spec in DIALS:
@@ -1806,7 +1827,7 @@ def trigger_dials(ctx):
             sr = srf_read(ctx["S"], TODAY)
             if not tag and sr and sr["calendar"] and sr["pk"] >= 15: tag = "Repo-window use so far is month-end borrowing"
             if sr and sr["hot"]: tag = "Repo-window use outside month-end"
-        dials.append(dict(key=key, name=name, s=s, s0=s0, rows=rows, near=near, tag=tag))
+        dials.append(dict(key=key, name=name, s=s, s0=s0, rows=rows, near=near, tag=tag, read=ai_read(ctx) if key == "ai" else ""))
     valid = [d_ for d_ in dials if num(d_["s"])]
     valid.sort(key=lambda d_: -d_["s"])
     dials = valid + [d_ for d_ in dials if not num(d_["s"])]
@@ -2434,7 +2455,7 @@ def html_triggers(d):
         tag = f'<span class="dtag">{E(x["tag"])}</span>' if x["tag"] else ""
         cards.append(f'''<details class="dial" id="dial-{x["key"]}"><summary><span class="dn">{E(x["name"])}</span>{gauge_svg(x["s"], x["s0"], x["name"])}
 <span class="ds"><b>{f'{x["s"]:.0f}' if num(x["s"]) else "&ndash;"}</b><span class="pill s-{tone}">{word}</span></span>{trend}
-<span class="dnear">{E(x["near"])}</span>{tag}</summary><div class="dins">{"".join(ins)}</div></details>''')
+<span class="dnear">{E(x["near"])}</span>{tag}</summary><div class="dins">{f'<p class="dread">{E(x["read"])}</p>' if x.get("read") else ""}{"".join(ins)}</div></details>''')
     nconv0 = tr["nconv0"]
     chg = (f'<span class="arr worse">&#9650; {nconv0} above 55 a month ago</span>' if tr["nconv"] > nconv0 else
            f'<span class="arr better">&#9660; {nconv0} above 55 a month ago</span>' if tr["nconv"] < nconv0 else
@@ -2783,7 +2804,7 @@ def build():
     t_ = time.time()
     P = pmap(prices, ["JPY=X", "SPY", "RSP", "^VIX", "^VIX3M", "^MOVE", "BIZD", "KRE", "GC=F", "SI=F", "BTC-USD", "GLD", "SLV", "GDX",
                                       "QQQ", "IWM", "TLT", "DBC", "HYG", "XLU", "XLE", "HG=F", "VT", "BZ=F", "OWL", "ARES", "APO", "BX",
-                                      "BKLN", "NVDA", "SMH", "ORCL", "CRWV", "EUFN", "BNP.PA", "GLE.PA", "ACA.PA", "EURUSD=X", "CNY=X", "TTF=F"], workers=6)
+                                      "BKLN", "NVDA", "SMH", "ORCL", "CRWV", "NBIS", "9984.T", "EUFN", "BNP.PA", "GLE.PA", "ACA.PA", "EURUSD=X", "CNY=X", "TTF=F"], workers=6)
     print(f"Yahoo: {len(P)} symbols in {time.time() - t_:.0f}s")
     ser = lambda sym: (P.get(sym) or {}).get("series") or []
     # derived series
@@ -2849,8 +2870,11 @@ def build():
         d = v - v0 if num(v, v0) else None
         asof = last(S[sid])[0]
         spark = [vv for dd, vv in S[sid] if asof and dd >= asof - days(365)]
-        gauges.append(dict(cat=cat, name=name, v=v, unit=unit, st=level(v, direction, y, r), d=d,
+        band = abs(r - y) if num(y, r) and r != y else None
+        big = num(d) and band and abs(d) >= 0.1 * band          # moved at least a tenth of the yellow-to-red distance
+        gauges.append(dict(cat=cat, name=name, v=v, unit=unit, st=level(v, direction, y, r), st0=level(v0, direction, y, r), d=d,
                            worse=(d > 0 if direction == "up" else d < 0) if num(d) else None,
+                           mv=("worse" if (d > 0) == (direction == "up") else "better") if big else ("flat" if num(d) else None),
                            y=y, r=r, direction=direction, meaning=meaning, spark=spark, asof=asof, sid=sid))
 
     # bull re-steepening: curve up 0.5+ in 3 months while the 2-yr falls 0.5+
@@ -3827,6 +3851,47 @@ def _short(t, n=110):
     cut = t[:n].rsplit(" ", 1)[0].rstrip(",;:&middot·")
     return cut + "\u2026"
 
+RANK = {"green": 0, "yellow": 1, "red": 2, "grey": -1}
+
+def group_trend(gs, tone, tone0):
+    """One line under a group name: which way it moved in the last month."""
+    w = sum(1 for g in gs if g.get("mv") == "worse"); b = sum(1 for g in gs if g.get("mv") == "better")
+    if RANK.get(tone, -1) > RANK.get(tone0, -1) >= 0: word, cls = f"Worsening, was {tone0}", "worse"
+    elif 0 <= RANK.get(tone, -1) < RANK.get(tone0, -1): word, cls = f"Improving, was {tone0}", "better"
+    elif w - b >= 2 or (w >= 1 and b == 0 and w >= len(gs) / 3): word, cls = "Worsening", "worse"
+    elif b - w >= 2 or (b >= 1 and w == 0 and b >= len(gs) / 3): word, cls = "Improving", "better"
+    else: word, cls = "Steady", "flat"
+    arrow = {"worse": "&#9650;", "better": "&#9660;", "flat": "&#9644;"}[cls]
+    cnts = " &middot; ".join(x for x in (f"{w} worse" if w else "", f"{b} better" if b else "") if x)
+    return f'<small class="gtr {cls}">{arrow} {word}{(" &middot; " + cnts) if cnts else ""}</small>'
+
+def trend_map(gauges):
+    """Level x direction: bad and worsening / bad but improving / OK but slipping / OK and improving."""
+    q = {"bw": [], "bb": [], "ow": [], "ob": []}
+    for g in gauges:
+        if g["st"] == N or g.get("mv") not in ("worse", "better"): continue
+        k = ("b" if g["st"] in (R, Y) else "o") + ("w" if g["mv"] == "worse" else "b")
+        q[k].append(g)
+    flat = sum(1 for g in gauges if g["st"] != N and g.get("mv") not in ("worse", "better"))
+    def box(k, title, tone):
+        gs = sorted(q[k], key=lambda g: (g["st"] != R, g["name"]))
+        cap = 99 if k == "bw" else 5                       # always list everything that's bad and getting worse
+        names = "".join(f'<a href="#g-{slug(g["name"])}" class="tm-{TONE[g["st"]]}">{E(g["name"])}</a>' for g in gs[:cap])
+        more = f'<span class="tmm">+{len(gs) - cap} more</span>' if len(gs) > cap else ""
+        return f'<div class="tm s-{tone}"><div class="tmh"><b>{len(gs)}</b><span>{title}</span></div><div class="tml">{names}{more}</div></div>'
+    return (f'<div class="tmap"><div class="tmt"><b>Trend map</b><span>Level vs last month\'s direction. Top left is what to worry about.</span></div>'
+            f'<div class="tmg">{box("bw", "Bad and getting worse", "red")}{box("bb", "Bad but improving", "yellow")}'
+            f'{box("ow", "OK but slipping", "yellow")}{box("ob", "OK and improving", "green")}</div>'
+            f'<p class="fine muted">"Bad" = yellow or red today. {flat} gauges barely moved and aren\'t shown.</p></div>')
+
+def group_tone(r, y, g):
+    """Color for a gauge group: red takes 2+ reds or half the group; one red or a quarter yellow is yellow."""
+    n = r + y + g
+    if not n: return "grey"
+    if r >= 2 or r / n >= 0.5: return "red"
+    if r >= 1 or y / n >= 0.25: return "yellow"
+    return "green"
+
 def _tone_from_counts(r, y, g):
     n = r + y + g
     if not n: return "grey"
@@ -4020,9 +4085,12 @@ def render(d):
             rule = g.get("rule") or f'Yellow at {fmt(g["y"], g["unit"])}, red at {fmt(g["r"], g["unit"])} ({"higher" if g["direction"]=="up" else "lower"} is worse). Source: {SRC_LABEL.get(g["sid"], g["sid"].replace("X:", "derived "))}'
             rows_.append(mrow(g["name"], g.get("vtext") or fmt(g["v"], g["unit"]), g["st"], dtxt, g["worse"], g["spark"], g["asof"], g["meaning"], rule, "g-" + slug(g["name"])))
         cnt = {k: sum(1 for g in gs if g["st"] == k) for k in (R, Y, G, N)}
-        wt = TONE[worst(*[g["st"] for g in gs])] if any(g["st"] != N for g in gs) else "grey"
+        wt = group_tone(cnt[R], cnt[Y], cnt[G])
+        c0 = {k: sum(1 for g in gs if g.get("st0") == k) for k in (R, Y, G)}
+        wt0 = group_tone(c0[R], c0[Y], c0[G])
         chips = "".join(f'<span class="gc s-{TONE[k]}">{cnt[k]}</span>' for k in (R, Y, G) if cnt[k])
-        gauge_html.append(f'<details class="gcat s-{wt}" id="gc-{slug(cat)}"><summary><span class="bar"></span><b>{E(cat)}</b>'
+        gtr = group_trend(gs, wt, wt0)
+        gauge_html.append(f'<details class="gcat s-{wt}" id="gc-{slug(cat)}"><summary><span class="bar"></span><span class="gnm"><b>{E(cat)}</b>{gtr}</span>'
                           f'<span class="gcs">{chips}</span></summary>{"".join(rows_)}</details>')
 
     # ---------------- jobs and layoffs
@@ -4212,7 +4280,7 @@ def render(d):
 <nav class="jump wrap"><a href="#gauges">Gauges</a><a href="#triggers">Triggers</a><a href="#calendar">Next 14 days</a><a href="#liq">Liquidity</a><a href="#regime">Regime</a><a href="#sizing">Sizing</a><a href="#hard">Hard assets</a><a href="#watch">Watchlist</a><a href="#blood">Blood</a><a href="#pivot">Pivot</a><a href="#fed">Fed</a><a href="#recession">Recession</a><a href="#jobs">Jobs</a><a href="#main">Main St</a><a href="#odds">Odds</a><a href="#positioning">Positioning</a><a href="#buildup">Build-up</a><a href="#track">Track record</a><a href="#health">Data health</a></nav>
 <div class="legend wrap"><span><i class="s-green"></i>Healthy</span><span><i class="s-yellow"></i>Caution</span><span><i class="s-red"></i>Stress</span><span class="arr better">&#9660; better</span><span class="arr worse">&#9650; worse</span><span class="csall"><button id="csall" type="button">Open all</button><button id="csnone" type="button">Close all</button></span></div>
 {briefing_html(dict(briefing(d), chart=stress_chart(d.get("shist")) + sell_html(d.get("sell"))), tone)}
-<section class="wrap gsec" id="gauges"><h2>All system gauges</h2><p class="lede">Every gauge behind the dashboard, grouped. Each group shows its color count; tap to open. Color shows the level. The arrow shows the last month&#39;s move, colored by better or worse. Lines show the past year.</p>{"".join(gauge_html)}</section>
+<section class="wrap gsec" id="gauges"><h2>All system gauges</h2><p class="lede">Every gauge behind the dashboard, grouped. Each group shows its color count; tap to open. A group turns red with 2+ red gauges (or half its gauges red), yellow with 1 red or a quarter of its gauges yellow. Color shows the level. The arrow shows the last month&#39;s move, colored by better or worse. Lines show the past year.</p>{trend_map(d["gauges"])}{"".join(gauge_html)}</section>
 <section class="wrap chg" id="changes"><div class="chh"><h2>What changed</h2>
 <div class="chips" role="tablist"><button data-w="last" class="on">Since last visit</button><button data-w="1">1 day</button><button data-w="7">1 week</button><button data-w="30">1 month</button></div></div>
 <div id="chsum" class="verdict s-grey">Loading change history&hellip;</div><ul id="chlist" class="chl"></ul>
@@ -4290,7 +4358,9 @@ if(location.hash){{openT(location.hash.slice(1));const t=document.getElementById
     sums = {
         "core": (tone, f'{d["reds"]} red, {d["yels"]} yellow of 6 \u00b7 sets the {reg} regime'),
         "bottomline": (tone, bl_["head"]),
-        "gauges": (_tone_from_counts(gc_[R], gc_[Y], gc_[G]), f'{gc_[R]} red, {gc_[Y]} yellow, {gc_[G]} green across {len(d["gauges"])} gauges'),
+        "gauges": (_tone_from_counts(gc_[R], gc_[Y], gc_[G]), f'{gc_[R]} red, {gc_[Y]} yellow, {gc_[G]} green \u00b7 '
+                   f'{sum(1 for g in d["gauges"] if g.get("mv") == "worse")} worse, {sum(1 for g in d["gauges"] if g.get("mv") == "better")} better in a month \u00b7 '
+                   f'{sum(1 for g in d["gauges"] if g["st"] in (R, Y) and g.get("mv") == "worse")} bad and worsening'),
         "changes": ("grey", "Better or worse since your last visit"),
         "calendar": ("grey", "Fed, data releases and auctions coming up"),
         "watch": ("grey", f'{len(d["watch"])} tickers, filtered through the regime'),
@@ -4480,8 +4550,22 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 .mv .pill{font-size:15px}
 .mrow p{margin:0 0 8px;font-size:14px}
 .gsec{padding-top:18px;padding-bottom:14px;border-bottom:1px solid var(--line)}
-.gcat{border-top:1px solid var(--line)}.gcat:last-of-type{border-bottom:1px solid var(--line)}
-.gcat>summary{display:grid;grid-template-columns:5px minmax(0,1fr) auto 14px;gap:10px;align-items:center;padding:12px 0;min-height:48px}
+.gcat{margin:6px 0}
+.gnm{display:flex;flex-direction:column;gap:1px;min-width:0}
+.gtr{font-size:12px;font-weight:600}.gtr.worse{color:var(--r)}.gtr.better{color:var(--g)}.gtr.flat{color:var(--mut);font-weight:500}
+.tmap{margin:6px 0 14px}.tmt{display:flex;flex-direction:column;margin-bottom:6px}.tmt b{font-size:15px}.tmt span{font-size:12.5px;color:var(--mut)}
+.tmg{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tm{border-radius:12px;padding:10px;background:var(--cb);border:1px solid color-mix(in srgb,var(--c) 25%,transparent)}
+.tmh{display:flex;align-items:baseline;gap:6px;margin-bottom:4px}.tmh b{font-size:22px;color:var(--c);line-height:1}.tmh span{font-size:12.5px;font-weight:700;line-height:1.2}
+.tml{display:flex;flex-direction:column;gap:2px}.tml a{font-size:12.5px;color:var(--ink);text-decoration:none;line-height:1.3}
+.tml a::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:var(--g);vertical-align:1px}
+.tml a.tm-red::before{background:var(--r)}.tml a.tm-yellow::before{background:var(--y)}
+.tmm{font-size:12px;color:var(--mut)}
+.gcat>summary{display:grid;grid-template-columns:5px minmax(0,1fr) auto 14px;gap:10px;align-items:center;padding:10px 10px 10px 0;min-height:48px;
+  background:var(--cb);border-radius:10px;overflow:hidden;border:1px solid color-mix(in srgb,var(--c) 22%,transparent)}
+.gcat>summary .bar{align-self:stretch;height:auto;border-radius:0}
+.gcat.s-grey>summary{background:var(--card);border-color:var(--line)}
+.gcat>summary .gc{background:var(--bg);color:var(--c);border:1px solid color-mix(in srgb,var(--c) 40%,transparent)}
 .gcat>summary b{font-size:16px;font-weight:700}.gcat>summary::after{content:"\\25BE";color:var(--mut);font-size:13px;transition:transform .15s}
 .gcat[open]>summary::after{transform:rotate(180deg)}.gcat .mrow{margin-left:14px}
 .gcs{display:flex;gap:5px}.gc{min-width:26px;text-align:center;border-radius:7px;padding:3px 7px;font-weight:700;font-size:13px;background:var(--cb);color:var(--c)}
@@ -4534,6 +4618,7 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 .shist{margin:12px 0 4px;padding:10px 12px 6px;border-radius:12px;background:var(--card)}
 .shh{display:flex;flex-direction:column;gap:2px;margin-bottom:6px}.shh b{font-size:14px}.shh span{font-size:12.5px;color:var(--mut);line-height:1.35}
 .shist svg{display:block;width:100%;height:auto;overflow:visible}
+.dread{margin:4px 0 8px;padding:8px 10px;border-radius:10px;background:var(--card);font-size:13.5px;line-height:1.4}
 .howto{margin-top:10px;font-size:13.5px}.howto summary{cursor:pointer;font-weight:600;color:var(--mut)}
 .howto ol{margin:6px 0 0;padding-left:20px;line-height:1.45}.howto li{margin:4px 0}
 .chg{padding-top:16px;padding-bottom:6px;border-bottom:1px solid var(--line)}
