@@ -9,6 +9,10 @@ RSP
 SCHD
 
 [Tech]
+SPCX
+TSLA
+ANT
+GOOG
 NVDA
 MSFT
 AMZN
@@ -41,4 +45,3 @@ FUTY
 FMAT
 
 [Other]
-SPCX
